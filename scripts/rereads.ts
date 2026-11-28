@@ -71,9 +71,11 @@ export function usesOf(reqs: readonly (readonly ApiMsg[])[]): Uses {
   const holders = new Map<string, string[]>()
   const held = new Map<string, Set<string>>()
   const callsIn = new Map<string, number>()
+  const objects = new WeakSet<ApiMsg>()
   reqs.forEach((msgs, n) => {
     for (const m of msgs) {
-      if (typeof m.content === 'string') continue
+      if (typeof m.content === 'string' || objects.has(m)) continue
+      objects.add(m)
       const key = createHash('sha1').update(JSON.stringify(m)).digest('hex')
       if (seen.has(key)) continue
       seen.add(key)

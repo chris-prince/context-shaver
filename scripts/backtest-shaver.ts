@@ -130,7 +130,7 @@ function strip(m: ApiMsg): ApiMsg {
   if (c.length === 1 && c[0].type === 'text' && c[0].cache_control && Object.keys(c[0]).length === 3) return { ...m, content: String(c[0].text) }
   return { ...m, content: c.map(({ cache_control, ...b }) => b as Block) }
 }
-const same = (x: ApiMsg, y: ApiMsg) => JSON.stringify(strip(x)) === JSON.stringify(strip(y))
+const same = (x: ApiMsg, y: ApiMsg) => x === y || JSON.stringify(strip(x)) === JSON.stringify(strip(y))
 
 // Breakpoints go where the request had them, counted from the end (replay.ts, marked).
 function marked(o: ApiMsg[], s: ApiMsg[]): ApiMsg[] {
@@ -180,7 +180,15 @@ function rebuild(dir: string): Conv {
   const kept = requests.flatMap((e, n) => (messagesOf(e)?.length && e.tools !== undefined ? [n] : []))
   const all = kept.map((n) => requests[n])
   const objects = objectsOf(dir)
-  const load = (h: string): ApiMsg => JSON.parse(readFileSync(path.join(objects, h + '.json'), 'utf8'))
+  // Each object is read once and shared by every request that sent it, so a
+  // write into one would reach later requests: with the checks on, each is
+  // frozen, its contents with it (below).
+  const loaded = new Map<string, ApiMsg>()
+  const read = (h: string): ApiMsg => {
+    const m = JSON.parse(readFileSync(path.join(objects, h + '.json'), 'utf8'))
+    return checks.on ? Object.freeze(m) : m
+  }
+  const load = (h: string): ApiMsg => loaded.get(h) ?? loaded.set(h, read(h)).get(h)!
   const sent = all.map((e) => messagesOf(e).map((p) => load(p.hash)) as ApiMsg[])
   const recv = kept.map((n, i) => (requests[n].received ? got[n].map(load) : sent[i]))
   const orig: ApiMsg[][] = []
@@ -243,7 +251,7 @@ function rebuild(dir: string): Conv {
   // Each policy logged, as the proxy loaded it (log.ts, writePolicy).
   const policies = new Map<string, Rules>()
   const policyOf = (h?: string) => (h === undefined ? undefined : policies.get(h) ?? policies.set(h, rulesOf(policyNow(JSON.parse(readFileSync(path.join(objects, h + '.json'), 'utf8'))))).get(h))
-  const reqs = all.map((e, n): Req => ({ time: e.time, model: { ...modelOf(e.model, e.provider), ...(ttlOf(e, n) && { ttl: ttlOf(e, n) }) }, auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
+  const reqs = all.map((e, n): Req => ({ time: e.time, model: ((ttl) => ({ ...modelOf(e.model, e.provider), ...(ttl && { ttl }) }))(ttlOf(e, n)), auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
     ...(typeof e.inputTokens === 'number' && { inputTokens: e.inputTokens }), ratio: typeof e.inputTokens === 'number' && sentChars[n] ? e.inputTokens / sentChars[n] : convRatio, base: bytes(e.system) + bytes(e.tools), at: atOf(e.time), forced: forced.has(e.time), estimate: estimateOf(e.time),
     ...(h?.name === 'claude' && { version: ccVersion((e.system ?? []).map((b: { hash: string }) => load(b.hash))) }), ...(typeof e.outputTokens === 'number' && { output: e.outputTokens }), ...(e.policy !== undefined && { policy: policyOf(e.policy) }),
     // Whether the harness's logged headers say it's a side request, as the
