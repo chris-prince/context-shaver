@@ -20,7 +20,7 @@ test('with the checks on, a hit on a block changed since throws', () => {
   on(() => {
     sizeOf(b, NONE)
     b.text = 'abcdef'
-    assert.throws(() => sizeOf(b, NONE), /memo length/)
+    assert.throws(() => sizeOf(b, NONE), /memo text/)
   })
 })
 

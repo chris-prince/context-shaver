@@ -514,24 +514,28 @@ export const prefixesOf = (msgs: readonly ApiMsg[]) => msgs.reduce(prefixOf, '')
 // block is changed once parsed (a trim makes new ones, and a breakpoint is no
 // part of any), so none goes stale. They're kept for a request only (memo.ts,
 // newRequest). The memos' checks are in memo.ts.
-let lengths = new WeakMap<Block, number>()
+let texts = new WeakMap<Block, string>()
 let signatures = new WeakMap<Block, string>()
 let prefixes = new WeakMap<Block, Map<string, string>>()
-perRequest.push(() => ((lengths = new WeakMap()), (signatures = new WeakMap()), (prefixes = new WeakMap())))
-const lengthOf = (b: Block) => JSON.stringify(b, uncontrolled).length
-const jsonLength = (b: Block) => {
-  let n = lengths.get(b)
-  const hit = n !== undefined
-  if (!hit) lengths.set(b, (n = lengthOf(b)))
-  return checks.on ? checked('length', b, '', hit, n!, () => lengthOf(b), () => JSON.stringify(b, uncontrolled)) : n!
+perRequest.push(() => ((texts = new WeakMap()), (signatures = new WeakMap()), (prefixes = new WeakMap())))
+const textWorked = (b: Block) => {
+  const t = JSON.stringify(b)
+  return t.includes('"cache_control"') ? JSON.stringify(b, uncontrolled) : t
 }
+const textOf = (b: Block) => {
+  let t = texts.get(b)
+  const hit = t !== undefined
+  if (!hit) texts.set(b, (t = textWorked(b)))
+  return checks.on ? checked('text', b, '', hit, t!, () => JSON.stringify(b, uncontrolled), () => t!) : t!
+}
+const jsonLength = (b: Block) => textOf(b).length
 const signatureHash = (b: Block & { signature: string }) => {
   let h = signatures.get(b)
   const hit = h !== undefined
   if (!hit) signatures.set(b, (h = hash(b.signature)))
   return checks.on ? checked('signature', b, '', hit, h!, () => hash(b.signature), () => b.signature) : h!
 }
-const prefixWorked = (before: string, role: string, b: Block) => hash(before + role + JSON.stringify(b, uncontrolled))
+const prefixWorked = (before: string, role: string, b: Block) => hash(before + role + textOf(b))
 const prefixThrough = (before: string, role: string, b: Block) => {
   let ps = prefixes.get(b)
   if (!ps) prefixes.set(b, (ps = new Map()))
@@ -539,7 +543,7 @@ const prefixThrough = (before: string, role: string, b: Block) => {
   let prefix = ps.get(key)
   const hit = prefix !== undefined
   if (!hit) ps.set(key, (prefix = prefixWorked(before, role, b)))
-  return checks.on ? checked('prefix', b, key, hit, prefix!, () => prefixWorked(before, role, b), () => prefix!) : prefix!
+  return checks.on ? checked('prefix', b, key, hit, prefix!, () => hash(before + role + JSON.stringify(b, uncontrolled)), () => prefix!) : prefix!
 }
 
 // `unbound`, the blocks unboundIn finds, count nothing.
