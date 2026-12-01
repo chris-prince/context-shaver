@@ -122,7 +122,7 @@ test('a session carries its earlier cost on its next request with the model, onc
     await send('second', SESSION, undefined, 'another start')
     const [second] = sentWith(got, 'second')
     assert.equal(costOf(second), listPrice('claude-opus-5-5'))
-    assert.match(String(second.headers[`${H}-est-list-savings-usd`]), /^-?\d+\.\d{8}$/)
+    assert.match(String(second.headers[`${H}-list-savings-estimated-usd`]), /^-?\d+\.\d{8}$/)
 
     // Another session doesn't carry it, and another model's requests wait for
     // one of their own.

@@ -7,9 +7,9 @@
 // - policy-hash: the policy it runs, hashed (policyHash), or `passthrough`.
 // - list-cost-usd: what requests cost at list prices: their usage as the API
 //   gave it, at models.ts's prices, and the proxy's own summary forks.
-// - est-list-savings-usd: what cost.ts estimates they saved, at the same
-//   prices: the cost without the proxy, modelled, less the list cost. So the
-//   cost without it is the two summed.
+// - list-savings-estimated-usd: what cost.ts estimates they saved, at the
+//   same prices: the cost without the proxy, modelled, less the list cost. So
+//   the cost without it is the two summed.
 //
 // The two amounts are the session's, for one model, since they were last
 // sent: a request's own cost is known only once it's answered, after its
@@ -90,7 +90,7 @@ export class Unreported {
     const o = k ? this.unreported.get(k) : undefined
     if (!o) return {}
     this.unreported.delete(k as string)
-    return { [`${this.prefix}-list-cost-usd`]: usd(o.cost), [`${this.prefix}-est-list-savings-usd`]: usd(o.savings) }
+    return { [`${this.prefix}-list-cost-usd`]: usd(o.cost), [`${this.prefix}-list-savings-estimated-usd`]: usd(o.savings) }
   }
 
   load(file: string): void {

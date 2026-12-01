@@ -1336,12 +1336,12 @@ and `shaver` commands' forks, carry the hashes too.
   hash a user's). `passthrough` in passthrough mode, `none` with no policy.
 - `list-cost-usd`: what responses cost at the proxy's list prices, from the
   usage the API gave, plus the summary forks the proxy sent.
-- `est-list-savings-usd`: the cost model's estimate of what the proxy saved on
-  them, at list prices, less those forks; negative when trimming cost more
-  than it saved. `list-cost-usd` plus this is the estimated cost without the
-  proxy. As an estimate of what a request never sent would have cost, it
-  carries all of the model's error; the measured check is a passthrough
-  session's cost.
+- `list-savings-estimated-usd`: the cost model's estimate of what the proxy
+  saved on them, at list prices, less those forks; negative when trimming
+  cost more than it saved. `list-cost-usd` plus this is the estimated cost
+  without the proxy. As an estimate of what a request never sent would have
+  cost, it carries all of the model's error; the measured check is a
+  passthrough session's cost.
 
 The two costs are of responses already answered, so a request carries what
 its session's earlier requests with the same model added since the last that
