@@ -159,7 +159,8 @@ const ASTRA_6_2 = { ...ASTRA, price: { input: 8, output: 40, read: 0.4, write: 1
 const LUNA_5_6 = { ...LUNA, price: { input: 0.2, output: 1.2, read: 0.02, write: 0.25, long: OPENAI_LONG } }
 const TERRA_5_6 = { ...TERRA, price: { input: 2, output: 12, read: 0.2, write: 2.5, long: OPENAI_LONG }, compaction: CODEX_V2 }
 const SOL_6 = { ...SOL, price: { input: 2, output: 10, read: 0.2, write: 2.5, long: OPENAI_LONG } }
-const SOL_5_6 = { ...SOL, price: { input: 4, output: 20, read: 0.4, write: 5, long: OPENAI_LONG } }
+// gpt-5.6-sol at OpenAI's standard tier on OpenRouter (2026-12-01).
+const SOL_5_6 = { ...SOL, price: { input: 5, output: 30, read: 0.5, write: 6.25, long: OPENAI_LONG } }
 const CYBER_5_6 = { ...SOL, price: { input: 12.5, output: 75, read: 1.25, write: 15.625, long: OPENAI_LONG } }
 
 export const MODELS: Record<string, Settings & { providers?: Record<string, Settings> }> = {
@@ -187,7 +188,10 @@ export const MODELS: Record<string, Settings & { providers?: Record<string, Sett
   // Older models, priced from OpenRouter's listing (2026-11-24); writes at the
   // usual 1.25x and 2x.
   'claude-opus-4-6': { price: { input: 5, output: 25, read: 0.5 }, ...CLAUDE_CODE },
+  'claude-opus-4-7': { price: { input: 5, output: 25, read: 0.5 }, ...CLAUDE_CODE },
   'claude-opus-4-8': { price: { input: 5, output: 25, read: 0.5 }, ...CLAUDE_CODE },
+  // OpenRouter's listing (2026-12-01).
+  'claude-fable-5': { price: { input: 10, output: 50, read: 1 }, ...CLAUDE_CODE },
   'claude-opus-5': { price: { input: 5, output: 25, read: 0.5 }, ...CLAUDE_CODE },
   'claude-sonnet-4-6': { price: { input: 3, output: 15, read: 0.3 }, ...CLAUDE_CODE },
   // OpenAI's pricing page and prompt-caching guide (local/notes.md, "Check
