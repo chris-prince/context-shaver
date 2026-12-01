@@ -1,0 +1,201 @@
+// The gateway headers, end to end (gateway.ts): asked for, a request goes on
+// with the proxy's version and policy hash, and carries what its session's
+// earlier requests with its model cost, from whichever conversation, once; a
+// request sent again after a refusal doesn't carry it again, nor one in
+// another session; passthrough gets the hashes but no cost; and unasked,
+// nothing is sent.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { createServer, type IncomingHttpHeaders } from 'node:http'
+import { copyFileSync, mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { spent } from '../src/cost.ts'
+import { loadPolicy } from '../src/policy.ts'
+import { policyHash } from '../src/gateway.ts'
+
+const ROOT = path.join(import.meta.dirname, '..')
+const USAGE = { input_tokens: 7, output_tokens: 1, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 }
+const H = 'x-test-shaver'
+
+// An upstream that refuses, once, a request whose last prompt says REFUSE.
+type Got = { body: string; headers: IncomingHttpHeaders }
+async function upstream() {
+  const got: Got[] = []
+  const refused = new Set<string>()
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks).toString('utf8')
+      got.push({ body, headers: req.headers })
+      const marker = body.match(/REFUSE \w+/)?.[0]
+      if (marker && !refused.has(marker)) {
+        refused.add(marker)
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'refused for the test' } }))
+      }
+      const model = JSON.parse(body).model
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const event = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
+      event('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model, content: [], usage: USAGE } })
+      event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+      event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'from upstream' } })
+      event('content_block_stop', { index: 0 })
+      event('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } })
+      event('message_stop', {})
+      res.end()
+    })
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, got, close: () => server.close() }
+}
+
+function start(up: string, dir: string, policy: string, mode: string, prefix?: string): { child: ChildProcess; url: Promise<string> } {
+  const env: NodeJS.ProcessEnv = { ...process.env, SHAVER_MODE: mode }
+  if (prefix) env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX = prefix
+  else delete env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  let err = ''
+  const url = new Promise<string>((ok) => child.stderr!.on('data', (c) => {
+    err += c
+    const m = err.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)
+    if (m) ok(m[1])
+  }))
+  return { child, url }
+}
+
+// Claude Code names its session in the body's metadata (harness.ts).
+const body = (last: string, session: string | undefined, model = 'claude-opus-5-5', start = 'start') => JSON.stringify({
+  model, max_tokens: 10, stream: true, system: 'sys',
+  ...(session && { metadata: { user_id: JSON.stringify({ session_id: session }) } }),
+  tools: [{ name: 'Read', description: 'reads', input_schema: { type: 'object' } }],
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: start }] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file: 'a' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: 'x'.repeat(4000) }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'read it' }] },
+    { role: 'user', content: [{ type: 'text', text: last }] },
+  ],
+})
+
+// The request the upstream got whose last prompt was `last`, by attempt.
+const sentWith = (got: Got[], last: string) => got.filter((g) => JSON.parse(g.body).messages.at(-1).content.at(-1).text === last)
+const costOf = (g: Got) => g.headers[`${H}-list-cost-usd`]
+const listPrice = (model: string) => spent(model, undefined, USAGE).toFixed(8)
+
+type Send = (last: string, h: Record<string, string>, model?: string, start?: string) => Promise<Response>
+async function withProxy(mode: string, prefix: string | undefined, run: (send: Send, got: Got[], policy: string) => Promise<void>) {
+  const up = await upstream()
+  const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
+  const policy = path.join(dir, 'policy.json')
+  copyFileSync(path.join(ROOT, 'policy.default.json'), policy)
+  const p = start(up.url, dir, policy, mode, prefix)
+  try {
+    const url = await p.url
+    const send: Send = async (last, h, model, start) => {
+      const r = await fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...h }, body: body(last, h['x-claude-code-session-id'], model, start) })
+      await r.text()
+      return r
+    }
+    await run(send, up.got, policy)
+  } finally {
+    p.child.kill()
+    up.close()
+  }
+}
+
+const SESSION = { 'x-claude-code-session-id': '00000000-0000-4000-8000-000000000001' }
+const OTHER = { 'x-claude-code-session-id': '00000000-0000-4000-8000-000000000002' }
+
+test('a session carries its earlier cost on its next request with the model, once', async () => {
+  await withProxy('', H, async (send, got, policy) => {
+    await send('first', SESSION)
+    const [first] = sentWith(got, 'first')
+    assert.equal(first.headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
+    assert.match(String(first.headers[`${H}-version-hash`]), /^[0-9a-f]{8}|unknown/)
+    assert.equal(costOf(first), undefined, 'nothing is owed before an answer')
+
+    // Another conversation in the session (its own first message) carries the
+    // first's cost, at the list price of the usage the API gave.
+    await send('second', SESSION, undefined, 'another start')
+    const [second] = sentWith(got, 'second')
+    assert.equal(costOf(second), listPrice('claude-opus-5-5'))
+    assert.match(String(second.headers[`${H}-est-list-savings-usd`]), /^-?\d+\.\d{8}$/)
+
+    // Another session doesn't carry it, and another model's requests wait for
+    // one of their own.
+    await send('elsewhere', OTHER)
+    assert.equal(costOf(sentWith(got, 'elsewhere')[0]), undefined)
+    await send('sonnet', SESSION, 'claude-sonnet-5-5')
+    assert.equal(costOf(sentWith(got, 'sonnet')[0]), undefined)
+    await send('sonnet again', SESSION, 'claude-sonnet-5-5')
+    assert.equal(costOf(sentWith(got, 'sonnet again')[0]), listPrice('claude-sonnet-5-5'))
+
+    // A refused request sent again carries the cost on its first try only.
+    await send('REFUSE once', SESSION)
+    const tries = sentWith(got, 'REFUSE once')
+    assert.equal(tries.length, 2)
+    assert.equal(costOf(tries[0]), listPrice('claude-opus-5-5'))
+    assert.equal(costOf(tries[1]), undefined)
+  })
+})
+
+test('passthrough sends the hashes but no cost', async () => {
+  await withProxy('passthrough', H, async (send, got) => {
+    await send('one', SESSION)
+    await send('two', SESSION)
+    for (const g of got) {
+      assert.equal(g.headers[`${H}-policy-hash`], 'passthrough')
+      assert.equal(costOf(g), undefined)
+    }
+  })
+})
+
+test('with no prefix set, no headers are sent', async () => {
+  await withProxy('', undefined, async (send, got) => {
+    await send('one', SESSION)
+    await send('two', SESSION)
+    assert.equal(got.length, 2)
+    for (const g of got) assert.ok(!Object.keys(g.headers).some((k) => k.includes('-hash') || k.endsWith('-usd')), Object.keys(g.headers).join())
+  })
+})
+
+// What a session has yet to report outlives the proxy: saved when it stops,
+// by run-proxy's shutdown or a signal, and carried by the next proxy's first
+// request from the session with the model.
+for (const how of ['shutdown', 'SIGTERM'] as const) {
+  test(`what is unreported survives a restart by ${how}`, async () => {
+    const up = await upstream()
+    const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
+    const policy = path.join(dir, 'policy.json')
+    copyFileSync(path.join(ROOT, 'policy.default.json'), policy)
+    const send = (url: string, last: string) => fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...SESSION }, body: body(last, SESSION['x-claude-code-session-id']) }).then((r) => r.text())
+    const first = start(up.url, dir, policy, '', H)
+    try {
+      await send(await first.url, 'before')
+      const exited = new Promise((ok) => first.child.on('exit', ok))
+      if (how === 'SIGTERM') first.child.kill('SIGTERM')
+      else await fetch(`${await first.url}/shaver/shutdown`, { method: 'POST', headers: { 'x-shaver': 'shutdown' } }).then((r) => r.text())
+      await exited
+      const second = start(up.url, dir, policy, '', H)
+      try {
+        await send(await second.url, 'after')
+        assert.equal(costOf(sentWith(up.got, 'after')[0]), listPrice('claude-opus-5-5'))
+      } finally {
+        second.child.kill()
+      }
+    } finally {
+      first.child.kill()
+      up.close()
+    }
+  })
+}
+
+test('a prefix that makes no valid header name stops the proxy at startup', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
+  const p = start('http://127.0.0.1:9', dir, path.join(dir, 'none.json'), '', 'x shaver')
+  const code = await new Promise((ok) => p.child.on('exit', ok))
+  assert.equal(code, 1)
+})

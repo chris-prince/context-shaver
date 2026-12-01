@@ -81,11 +81,12 @@ export const dropAsked = (r: Response) => asked.has(r)
 // Sends a Messages request, with drop_block where bound sets it, when the
 // conversation asks it (`ask`) or =1 does, and =0 doesn't forbid it. A 400
 // that names the setting or the beta sends it again as given, unless it's the
-// unbound-thinking refusal, which names them too.
-export async function fetchBound(url: string, init: { method?: string; headers: Record<string, string>; body?: Buffer | string; signal?: AbortSignal }, ask = false): Promise<Response> {
+// unbound-thinking refusal, which names them too. Headers in `once`
+// (gateway.ts, report) go on the first send only.
+export async function fetchBound(url: string, init: { method?: string; headers: Record<string, string>; body?: Buffer | string; signal?: AbortSignal }, ask = false, once: Record<string, string> = {}): Promise<Response> {
   const b = !drop.never && (drop.on || ask) && init.body !== undefined ? bound(Buffer.from(init.body)) : undefined
-  if (!b) return fetch(url, init)
-  const r = await fetch(url, { ...init, headers: withBeta(init.headers), body: b.body })
+  if (!b) return fetch(url, { ...init, headers: { ...init.headers, ...once } })
+  const r = await fetch(url, { ...init, headers: withBeta({ ...init.headers, ...once }), body: b.body })
   const text = r.status === 400 ? await r.clone().text() : ''
   if (r.status !== 400 || UNBOUND.test(text) || !/block_binding|thinking-binding-controls/.test(text)) return asked.add(r), r
   refused.add(b.model)

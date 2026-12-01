@@ -39,6 +39,7 @@ import { bornFrom, bornOf, compactedSince, counted, describe, estimate, isCompac
 import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, recordBare, recordFork, recordResent, sideKey, written, type BareLine, type ForkKind, type ForkLine, type Why } from './journal.ts'
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
+import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
 import { forcedTrimOf, loadPolicy, parsePolicy, seedPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
@@ -112,6 +113,26 @@ const version = (() => {
   try { changed = !!execFileSync('git', ['-C', import.meta.dirname, 'status', '--porcelain', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
   return commit.slice(0, 8) + (changed ? '+uncommitted' : '')
 })()
+// What a gateway is told of the proxy on each request (gateway.ts), if the
+// headers are asked for: its version and policy, and the cost its sessions
+// have yet to report, kept across restarts in state/unreported.json. A stop by
+// signal exits as a stop by run-proxy does, so it's saved then too.
+// Passthrough, which prices nothing and keeps no state, reports no cost.
+if (headerPrefix && !validPrefix(headerPrefix)) {
+  console.error(`shaver: SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX is "${headerPrefix}", which can't start a header name; use letters, digits and hyphens`)
+  process.exit(1)
+}
+const gatewayTags = headerPrefix ? tags(headerPrefix, version, passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none') : {}
+const unreported = headerPrefix && !passthrough ? new Unreported(headerPrefix) : undefined
+if (unreported) {
+  const file = path.join(stateDir, 'unreported.json')
+  unreported.load(file)
+  process.on('exit', () => unreported.save(file))
+  process.on('SIGINT', () => process.exit(130))
+  process.on('SIGTERM', () => process.exit(143))
+}
+// A request's headers to send on, with the gateway's tags.
+const taggedFrom = (from: IncomingHttpHeaders, zstd: boolean) => ({ ...forwarded(from, zstd), ...gatewayTags })
 
 // A conversation's applied clock; the cache entries its answered requests
 // wrote or read, by prefix hash, with when (trim.ts, positionsOf); and the
@@ -889,7 +910,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
             said += t
             res.write(r.text(t))
           }
-          const text = await answerOf(command, proto, h, key, { ...body, messages: msgs }, c.render, upstream + url, forwarded(req.headers, zstd), say).catch(internalError)
+          const text = await answerOf(command, proto, h, key, { ...body, messages: msgs }, c.render, upstream + url, taggedFrom(req.headers, zstd), say).catch(internalError)
           return void res.end(r.text(text) + r.end(said + text))
         }
         // Commands sent mid-turn wait for a response that ends the turn.
@@ -949,7 +970,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       console.error('shaver: request left untrimmed:', err)
     }
   }
-  const headers = forwarded(req.headers, zstd)
+  const headers = taggedFrom(req.headers, zstd)
   const abort = new AbortController()
   const usage = proto.usageReader()
   // A client that leaves once its answer is complete hasn't interrupted it:
@@ -960,9 +981,16 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // A Responses one may carry explicit breakpoints (breakpoints.ts).
   const sender = served && proto.name === 'messages' ? fetchBound : proto.markable ? fetchMarked : fetch
   // `q`, the request prepared, says whether its conversation asks drop_block.
+  // The cost the session has yet to report goes on the first upstream send
+  // only, here or in the sender's own resend: a request sent again after a
+  // refusal would count it twice (gateway.ts).
+  const session = key && sessionIn(key)
+  let reported: Record<string, string> = unreported?.report(session, c?.body.model ?? 'unknown') ?? {}
   const send = (body: Buffer | undefined, q?: Prepared) => {
     const init = { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body, signal: abort.signal }
-    return sender === fetchBound ? fetchBound(upstream + url, init, !!q?.refusals.dropUnbound) : sender(upstream + url, init)
+    const once = reported
+    reported = {}
+    return sender === fetchBound ? fetchBound(upstream + url, init, !!q?.refusals.dropUnbound, once) : sender === fetchMarked ? fetchMarked(upstream + url, init, once) : fetch(upstream + url, { ...init, headers: { ...headers, ...once } })
   }
   if (p?.freeze.mode === 'retry') console.error(`${new Date().toISOString()} shaver: shave tried again for ${p.key}, frozen since ${load(p.key)?.frozen?.since}: it saves ${p.freeze.gap} tokens a request`)
   let up = await send(p?.body ?? raw, p)
@@ -1072,6 +1100,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     for (const q of [p, resent]) if (asked && q?.logLine) Object.assign(q.logLine, asked)
     journaling(url.split('?')[0], () => {
       const body = c?.body
+      // What this request added to its conversation's cost accrues to its
+      // session, to go on the session's next request with its model; a
+      // request with no session (no messages) has none to go on.
+      const counted = p && !cut ? p.key : resent && !cut ? resent.key : bareKey()
+      const was = currentOf(counted).cost
       // A request sent as the client sent it, not as the proxy prepared it,
       // is logged with its messages whole.
       const whole = (event: string): WholeLog | undefined => (a['log-step-events'] && body ? { dir: path.join(logRoot, bareKey()), event, side: body, named: h?.conventions.kinds, protocol: proto.name, params, headers: logged, more: asked } : undefined)
@@ -1088,6 +1121,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const log = !a['log-step-events'] ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
         answeredBare(bareKey(), b, log)
       }
+      unreported?.accrue(session, body?.model ?? 'unknown', was, currentOf(counted).cost)
     })
   }
   // A response ending the turn gets the answers to the commands sent during
@@ -1152,7 +1186,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
   const usage = proto.usageReader()
   res.on('close', () => res.writableFinished || usage.done || abort.abort())
   const time = new Date().toISOString()
-  const up = await fetch(upstream + url, { method: req.method, headers: forwarded(req.headers, false), body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
+  const up = await fetch(upstream + url, { method: req.method, headers: taggedFrom(req.headers, false), body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
   // Logged once: when the answer is complete, cut off or refused.
   const served = req.method === 'POST' && (compacts(url) || proto.serves(url.split('?')[0])) && read.length > 0
   let logged = false
@@ -1468,7 +1502,9 @@ async function summarize(p: Prepared, f: SummaryFork, target: string, headers: R
     stage = 'write'
     if (usage) {
       const s = loadSummaries(key)
-      writeFileSync(summariesOf(key), JSON.stringify({ ...s, spent: s.spent + spent(p.model, p.provider, usage) }))
+      const v = spent(p.model, p.provider, usage)
+      writeFileSync(summariesOf(key), JSON.stringify({ ...s, spent: s.spent + v }))
+      unreported?.accrueFork(sessionIn(p.key), p.model, v)
     }
     stage = 'parse'
     const out = p.proto.summaryForkAnswer(text)
@@ -1766,7 +1802,7 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   if (err.code !== 'EADDRINUSE') throw err
   console.error(`shaver: ${inUse(a.port)}`)
   process.exit(1)
-}).listen(Number(a.port), '127.0.0.1', () => console.error(`shaver: version ${version}, listening on http://127.0.0.1:${(server.address() as AddressInfo).port}, forwarding to ${a.upstream}${passthrough ? ', passing every request through unmodified (SHAVER_MODE=passthrough)' : `${dropUnbound.on ? ', dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=1)' : dropUnbound.never ? ', never dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=0)' : ''}${codexBreakpoints ? '' : ', no explicit breakpoints on Codex (SHAVER_CODEX_BREAKPOINTS=0)'}`}`))
+}).listen(Number(a.port), '127.0.0.1', () => console.error(`shaver: version ${version}, listening on http://127.0.0.1:${(server.address() as AddressInfo).port}, forwarding to ${a.upstream}${passthrough ? ', passing every request through unmodified (SHAVER_MODE=passthrough)' : `${dropUnbound.on ? ', dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=1)' : dropUnbound.never ? ', never dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=0)' : ''}${codexBreakpoints ? '' : ', no explicit breakpoints on Codex (SHAVER_CODEX_BREAKPOINTS=0)'}`}${headerPrefix ? `, sending gateway headers ${headerPrefix}-* (SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX)` : ''}`))
 
 function inUse(port: string) {
   return `port ${port} is in use by another program. Set SHAVER_PORT=NNNN to an available port number.`

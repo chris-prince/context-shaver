@@ -1319,6 +1319,49 @@ The scripts turn bytes into tokens at the conversation's rate, its requests'
 tokens over all the bytes they sent, and read only conversations logged with
 those fields.
 
+## Gateway headers
+
+With `SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX` set, every request goes on with
+headers named `<prefix>-<name>` (`src/gateway.ts`; a prefix of `x-shaver`
+gives `x-shaver-version-hash`), for an LLM gateway that logs a request's
+headers to count the proxy's cost by. Unset, none are sent. A prefix that
+can't start a header name stops the proxy at startup, and the startup line
+says when the headers are on. Requests the proxy makes itself, summary forks
+and `shaver` commands' forks, carry the hashes too.
+
+- `version-hash`: the proxy's code, as the startup line gives it (8 characters
+  of the commit, `+uncommitted` when `src/` was changed).
+- `policy-hash`: the policy as parsed, keys sorted, without the skill and tool
+  lists `shaver optimize` writes (they're each user's own, so would make every
+  hash a user's). `passthrough` in passthrough mode, `none` with no policy.
+- `list-cost-usd`: what responses cost at the proxy's list prices, from the
+  usage the API gave, plus the summary forks the proxy sent.
+- `est-list-savings-usd`: the cost model's estimate of what the proxy saved on
+  them, at list prices, less those forks; negative when trimming cost more
+  than it saved. `list-cost-usd` plus this is the estimated cost without the
+  proxy. As an estimate of what a request never sent would have cost, it
+  carries all of the model's error; the measured check is a passthrough
+  session's cost.
+
+The two costs are of responses already answered, so a request carries what
+its session's earlier requests with the same model added since the last that
+carried any, from whichever of the session's conversations (its main one,
+subagents and side requests: the session ID their keys start with), and only
+on its first upstream send: not on a resend after a refusal, the proxy's own
+or a sender's (`fetchBound`, `fetchMarked`), which would count them twice.
+Summed over rows, they are each session's, but for the session's last
+answers, which no request carries: a small part of a long session's cost, but
+most of a short one's. Per row, they belong to the session and model, not to
+the request. Passthrough, which prices nothing, sends the hashes but no cost.
+
+What's not yet reported is kept in memory, and across restarts in
+`state/unreported.json`: written at exit, which run-proxy's stop and drain
+both go through, as do SIGINT and SIGTERM, and read and deleted at startup.
+Deleted then, a proxy that later crashes leaves nothing to be reported twice;
+what it had is lost instead, so a crash undercounts and never overcounts. A
+proxy that exits adds what it has to a file already there, so two proxies on
+one state folder lose nothing either.
+
 ## Limits
 
 - **Claude Code sends some requests twice in parallel** (the same history with
