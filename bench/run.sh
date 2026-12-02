@@ -197,11 +197,12 @@ adopt() { # <policy>
 }
 
 # A live run goes through a proxy started from its own checkout by its own
-# bin/run-proxy, with the policy as the checkout's policy.json, as a real
-# session does, so the agent can restart it to try its fixes. Its logs stay in
-# the checkout's proxy-data, linked from the run's proxy/.
+# bin/run-proxy, with the policy as the checkout's own (policy.local.json, or
+# policy.json in a checkout from before 2026-12-01), as a real session does, so
+# the agent can restart it to try its fixes. Its logs stay in the checkout's
+# proxy-data, linked from the run's proxy/.
 live_proxy() { # <policy>
-  cp "$1" "$RUN/policy.json"
+  if [ -e "$RUN/policy.stock.json" ]; then cp "$1" "$RUN/policy.local.json"; else cp "$1" "$RUN/policy.json"; fi
   (cd "$RUN" && SHAVER_PORT=$PORT bin/run-proxy --log)
   ln -s repo/proxy-data "$W/proxy"
 }

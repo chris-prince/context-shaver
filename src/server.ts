@@ -40,7 +40,7 @@ import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, re
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
 import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
-import { forcedTrimOf, loadPolicy, parsePolicy, seedPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
+import { forcedTrimOf, loadPolicy, parsePolicy, renameOldPolicy, seedPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
 import { lifetimeMs, modelOf } from './models.ts'
@@ -54,7 +54,8 @@ const mtimeOf: MtimeOf = (p) => {
   try { return statSync(p).mtimeMs } catch { return undefined }
 }
 
-const repoPolicy = path.resolve(import.meta.dirname, '..', 'policy.json')
+const repo = path.resolve(import.meta.dirname, '..')
+const repoPolicy = path.join(repo, 'policy.local.json')
 const { values: a } = parseArgs({
   allowNegative: true,
   options: {
@@ -79,9 +80,12 @@ if (mode && mode !== 'passthrough') {
 }
 const passthrough = mode === 'passthrough'
 
-// The repo's policy.json is made from policy.default.json the first time; a
-// --policy file given is taken as it is.
-if (!passthrough && a.policy === repoPolicy) seedPolicy(repoPolicy, path.resolve(import.meta.dirname, '..', 'policy.default.json'))
+// The repo's policy.local.json is made from policy.stock.json the first time;
+// a --policy file given is taken as it is.
+if (!passthrough && a.policy === repoPolicy) {
+  renameOldPolicy(repo)
+  seedPolicy(repoPolicy, path.join(repo, 'policy.stock.json'))
+}
 const loaded = passthrough ? undefined : loadPolicy(a.policy)
 if (!loaded && !passthrough) console.error(`shaver: no policy at ${a.policy}, so requests pass through untrimmed`)
 const policy = loaded ?? {}

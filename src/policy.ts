@@ -2,7 +2,8 @@
 // harness sends: a policy file of rule lists (README.md, "Policy"). With no
 // file there are no rules, and the proxy passes requests through.
 
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type { Clock, Item, Kind } from './items.ts'
 import type { Category } from './notes.ts'
 import type { ToolRule } from './defer.ts'
@@ -196,6 +197,18 @@ export function upgraded(v: Record<string, unknown>): Record<string, unknown> | 
 // only the default and edits to the file stay out of git.
 export function seedPolicy(file: string, from: string): void {
   if (!existsSync(file) && existsSync(from)) copyFileSync(from, file)
+}
+
+// BACKCOMPAT(2026-12-01)
+//   Before: the repo's own policy was policy.json, made from policy.default.json.
+//   Shim: a policy.json in `dir` with no policy.local.json beside it is renamed
+//   to policy.local.json, and its policy.json.old with it.
+//   Remove when: upgrading from before 2026-12-01 is no longer supported.
+export function renameOldPolicy(dir: string): void {
+  const [old, now] = [path.join(dir, 'policy.json'), path.join(dir, 'policy.local.json')]
+  if (!existsSync(old) || existsSync(now)) return
+  renameSync(old, now)
+  if (existsSync(`${old}.old`) && !existsSync(`${now}.old`)) renameSync(`${old}.old`, `${now}.old`)
 }
 
 // The tool rules a policy gives `harness`; none without any.

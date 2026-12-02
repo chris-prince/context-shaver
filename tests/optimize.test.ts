@@ -10,7 +10,7 @@ const skills = [skill('alpha'), skill('beta'), skill('gamma')]
 const lines = { alpha: 'Alpha line', beta: 'Beta line', gamma: 'Gamma line' }
 // A policy file that is `body` beside the default's part rules, which every
 // policy lists.
-const parts = JSON.parse(readFileSync(new URL('../policy.default.json', import.meta.url), 'utf8')).conversation_shaver_rules
+const parts = JSON.parse(readFileSync(new URL('../policy.stock.json', import.meta.url), 'utf8')).conversation_shaver_rules
 const file = (body: object) => JSON.stringify({ conversation_shaver_rules: parts, ...body }, null, 2) + '\n'
 const rulesIn = (text: string) => parsePolicy(JSON.parse(text))
 const stub = (s: { name: string; description: string }, text: string) => ({ name: s.name, action: 'stub', text, replaces: '*' })

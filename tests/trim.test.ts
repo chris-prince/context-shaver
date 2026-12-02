@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { blocks, clockNow, clockOf, isPrompt, requestsOf, turnsOf, type ApiMsg, type Clock } from '../src/items.ts'
 import { hash } from '../src/log.ts'
-import { afterOf, forcedTrimOf, loadPolicy, parsePolicy, policyNow, seedPolicy, skillRulesNow, textRules, treatment, upgraded, withList, type PartRules } from '../src/policy.ts'
+import { afterOf, forcedTrimOf, loadPolicy, parsePolicy, policyNow, renameOldPolicy, seedPolicy, skillRulesNow, textRules, treatment, upgraded, withList, type PartRules } from '../src/policy.ts'
 import { shaveSkills, type SkillRule } from '../src/skills.ts'
 import { anchored, apply, counting, decide, entriesOf, freedSystem, isStubbed, liveEnd, markedTtl, positionsOf, reachOf, readThrough, seedOf, settledEnd, sizeOf, STUB, stub, stubHeredocs, transitions, trimmedEnd, trimmedInTurn, fullyTrimmed, markedSystem, unmarked, type Applied, wholeSeedOf, writeCost } from '../src/trim.ts'
 import { modelOf } from '../src/models.ts'
@@ -24,7 +24,7 @@ const textAt = (summary?: number, memoir?: number) => [
 ]
 const stubAll: PartRules = { ...allCalls([{ action: 'stub', eligible_after: '0 requests' }]), reasoning: [{ action: 'drop', eligible_after: '0 turns' }] }
 const dropAll: PartRules = { ...allCalls([{ action: 'drop', eligible_after: '0 requests' }]), reasoning: [{ action: 'drop', eligible_after: '0 turns' }] }
-const policy = parsePolicy(JSON.parse(readFileSync(new URL('../policy.default.json', import.meta.url), 'utf8')))
+const policy = parsePolicy(JSON.parse(readFileSync(new URL('../policy.stock.json', import.meta.url), 'utf8')))
 const committed = policy.conversation_shaver_rules!
 
 // The messages with a breakpoint on the last block, as Claude Code sends them.
@@ -280,7 +280,7 @@ test('a rewritten policy reads back every setting as it was, plain values includ
   const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
   const file = path.join(dir, 'policy.json')
   const now = {
-    ...JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'policy.default.json'), 'utf8')),
+    ...JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'policy.stock.json'), 'utf8')),
     force_trim_before_autocompact: { on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '20000 tokens' },
   }
   // The same rules under the keys before 2026-11-25.
@@ -292,9 +292,25 @@ test('a rewritten policy reads back every setting as it was, plain values includ
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), now)
 })
 
-test('a missing policy file is made from the default, and an edited one is kept', () => {
+// BACKCOMPAT(2026-12-01): tests renameOldPolicy's shim (policy.ts). Remove with it.
+test('an old policy.json becomes policy.local.json once, with its backup, and never replaces one', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
-  const [file, from] = [path.join(dir, 'policy.json'), path.join(dir, 'policy.default.json')]
+  const [old, now] = [path.join(dir, 'policy.json'), path.join(dir, 'policy.local.json')]
+  writeFileSync(old, '{"a":1}')
+  writeFileSync(`${old}.old`, '{"b":1}')
+  renameOldPolicy(dir)
+  assert.equal(readFileSync(now, 'utf8'), '{"a":1}')
+  assert.equal(readFileSync(`${now}.old`, 'utf8'), '{"b":1}')
+  assert.ok(!existsSync(old) && !existsSync(`${old}.old`))
+  writeFileSync(old, '{"c":1}')
+  renameOldPolicy(dir)
+  assert.equal(readFileSync(now, 'utf8'), '{"a":1}')
+  assert.ok(existsSync(old))
+})
+
+test('a missing policy file is made from the stock one, and an edited one is kept', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
+  const [file, from] = [path.join(dir, 'policy.local.json'), path.join(dir, 'policy.stock.json')]
   seedPolicy(file, from)
   assert.throws(() => readFileSync(file))
   writeFileSync(from, '{"tool":[]}')

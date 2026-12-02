@@ -11,7 +11,7 @@ bin/claude-via-shaver [claude args ...]
 `bin/claude-via-shaver` starts the proxy if nothing is listening on its port,
 then runs `claude` with `ANTHROPIC_BASE_URL` pointing at
 it. The proxy is left running for later sessions, with its output in
-`proxy-data/proxy.log`. It starts the proxy with the repo's `policy.json` (see
+`proxy-data/proxy.log`. It starts the proxy with the repo's `policy.local.json` (see
 [Policy](#policy)), and with logging off; to log (see [Logs](#logs)), start the
 proxy first with `bin/run-proxy --log`. It also sets `ENABLE_TOOL_SEARCH=true`
 where it isn't set: Claude Code turns its tool search off when the base URL
@@ -157,7 +157,7 @@ reported as that, with no registries offered.
 | `--port` | `18787` | Listens on 127.0.0.1 only. The scripts pass `SHAVER_PORT` here ([above](#running)) |
 | `--upstream` | `https://api.anthropic.com` | For requests that don't name one ([below](#when-the-model-is-already-proxied)) |
 | `--dir` | the repo's `proxy-data/` | Where `state/` and `logs/` go |
-| `--policy` | the repo's `policy.json` | The policy file to use (format documented below). If not specified, defaults to `policy.json` and if missing creates a local `policy.json` from `policy.default.json` |
+| `--policy` | the repo's `policy.local.json` | The policy file to use (format documented below). If not specified, defaults to `policy.local.json` and if missing creates it from `policy.stock.json` |
 | `--log-step-events` | off | Write the log (below) |
 | `--cache-ttl-seconds` | `3600` | The longest cache TTL; a request's breakpoints or its model can make it shorter. Lower it only to test the cold path |
 
@@ -411,9 +411,9 @@ openai_base_url = "http://127.0.0.1:18787/harness/codex/via/https%3A%2F%2Fchatgp
 
 ## Policy
 
-The repo tracks only `policy.default.json`. When the proxy starts with the
-repo's `policy.json` and there is none, it copies the default there; that copy
-is ignored by git, so edit it freely. To go back to the default, delete it and
+The repo tracks only `policy.stock.json`. When the proxy starts with the
+repo's `policy.local.json` and there is none, it copies the stock one there;
+that copy is ignored by git, so edit it freely. To go back to the default, delete it and
 restart the proxy (`bin/run-proxy --restart`). To pass every request through
 untrimmed, make it `{}`.
 
@@ -422,7 +422,9 @@ of the conversation, `tool_shaver_rules` for the tools and
 `skill_shaver_rules` for the skill list. A file in an older form (the part
 rules and thresholds at the top level, `tool_list`, `tools_not_deferred`,
 `skill_list`, part rules timed by `on` and `wait`) is rewritten in this one
-when the proxy starts, the old text kept beside it as `policy.json.old`.
+when the proxy starts, the old text kept beside it as `policy.local.json.old`.
+A `policy.json` from before 2026-12-01 is renamed `policy.local.json` when the
+proxy starts, if there isn't one already.
 
 `conversation_shaver_rules` gives each kind of part a list of rules. A rule is
 due once its item's request or turn is among the completed ones, leaving out

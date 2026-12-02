@@ -1,6 +1,6 @@
 proxy-data/
 __pycache__/
 local/
-/policy.json
-/policy.json.old
+/policy.local.json
+/policy.local.json.old
 .DS_Store

@@ -29,7 +29,7 @@ test('a drain lets the reply streaming finish, turns new requests away to retry,
 
   const dir = mkdtempSync(path.join(tmpdir(), 'drain-'))
   const policy = path.join(dir, 'policy.json')
-  copyFileSync(path.join(ROOT, 'policy.default.json'), policy)
+  copyFileSync(path.join(ROOT, 'policy.stock.json'), policy)
   const upstream = `http://127.0.0.1:${(up.address() as { port: number }).port}`
   const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_MODE: 'passthrough' } })
   t.after(() => child.kill())

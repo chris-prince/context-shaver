@@ -90,7 +90,7 @@ async function withProxy(mode: string, prefix: string | undefined, run: (send: S
   const up = await upstream()
   const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
   const policy = path.join(dir, 'policy.json')
-  copyFileSync(path.join(ROOT, 'policy.default.json'), policy)
+  copyFileSync(path.join(ROOT, 'policy.stock.json'), policy)
   const p = start(up.url, dir, policy, mode, prefix)
   try {
     const url = await p.url
@@ -170,7 +170,7 @@ for (const how of ['shutdown', 'SIGTERM'] as const) {
     const up = await upstream()
     const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
     const policy = path.join(dir, 'policy.json')
-    copyFileSync(path.join(ROOT, 'policy.default.json'), policy)
+    copyFileSync(path.join(ROOT, 'policy.stock.json'), policy)
     const send = (url: string, last: string) => fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json', ...SESSION }, body: body(last, SESSION['x-claude-code-session-id']) }).then((r) => r.text())
     const first = start(up.url, dir, policy, '', H)
     try {
