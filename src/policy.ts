@@ -3,6 +3,7 @@
 // file there are no rules, and the proxy passes requests through.
 
 import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import type { Clock, Item, Kind } from './items.ts'
 import type { Category } from './notes.ts'
@@ -98,7 +99,9 @@ export function rulesFor(p: PartRules, kind: Kind): Rule[] | undefined {
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-export function parsePolicy(v: unknown): Policy {
+// A policy, checked whole; with `partial`, one layer of it (policy.local.json
+// or policy.org.json), which may leave any key to the layers below.
+export function parsePolicy(v: unknown, partial = false): Policy {
   if (!isObject(v)) throw new Error('a policy is an object of rule lists')
   for (const [key, value] of Object.entries(v)) {
     if (key === 'conversation_shaver_rules') {
@@ -122,7 +125,7 @@ export function parsePolicy(v: unknown): Policy {
             throw new Error(`policy: bad ${kind} rule ${JSON.stringify(r)}`)
       }
       for (const k of [...Object.keys(KEYS), 'user_and_assistant_text'])
-        if (!(k in value)) throw new Error(`policy: conversation_shaver_rules needs ${k} (${k === 'user_and_assistant_text' ? '[] for no summaries' : '[] to trim none'})`)
+        if (!partial && !(k in value)) throw new Error(`policy: conversation_shaver_rules needs ${k} (${k === 'user_and_assistant_text' ? '[] for no summaries' : '[] to trim none'})`)
     } else if (key === 'tool_shaver_rules') {
       if (!isObject(value) || !Object.values(value).every(Array.isArray)) throw new Error('policy: tool_shaver_rules is not rule lists by harness')
       for (const r of Object.values(value).flat())
@@ -142,7 +145,7 @@ export function parsePolicy(v: unknown): Policy {
           throw new Error(`policy: bad ${key} rule ${JSON.stringify(r)}; it's { "action": "trim", "eligible_within": "N tokens", "if_saves_at_least": "N tokens" }`)
     } else throw new Error(`policy: unknown key ${key}`)
   }
-  if (!('conversation_shaver_rules' in v)) throw new Error('policy: conversation_shaver_rules is missing')
+  if (!partial && !('conversation_shaver_rules' in v)) throw new Error('policy: conversation_shaver_rules is missing')
   return v as Policy
 }
 
@@ -192,22 +195,161 @@ export function upgraded(v: Record<string, unknown>): Record<string, unknown> | 
   }
 }
 
-// Makes a policy file from the default if there is none, so the repo tracks
-// only the default and edits to the file stay out of git.
-export function seedPolicy(file: string, from: string): void {
-  if (!existsSync(file) && existsSync(from)) copyFileSync(from, file)
+// The repo's policy is layered, as its model files are (models.ts):
+// policy.local.json over policy.org.json over policy.stock.json. The repo
+// tracks only the stock file; the org file, if there is one, is a company's
+// defaults; the local file is the user's own, made empty when there is none.
+// Objects merge key by key, at any depth; a list replaces what's below it
+// whole, never spliced, as its rules are tried in order and some only work
+// together. A key left out takes the layer below's; [] is none. A --policy
+// file given is the whole policy, used alone (loadPolicy).
+export const POLICY_LAYERS = ['local', 'org', 'stock'] as const
+export type PolicyLayer = (typeof POLICY_LAYERS)[number]
+export const policyFileOf = (dir: string, layer: PolicyLayer) => path.join(dir, `policy.${layer}.json`)
+
+const readJson = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch (err) {
+    throw new Error(`${file}: ${(err as Error).message}`)
+  }
 }
 
+// `above` over `below`, and which layer each list came from, in `from`, a
+// tree of the same keys with each list's layer at its place.
+type Merged = { value: unknown; from: unknown }
+const tagged = (v: unknown, layer: string): unknown => (isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, tagged(x, layer)])) : layer)
+function over(below: Merged, above: unknown, layer: string): Merged {
+  if (!isObject(below.value) || !isObject(above)) return { value: above, from: tagged(above, layer) }
+  const value: Record<string, unknown> = { ...below.value }
+  const from: Record<string, unknown> = { ...(below.from as Record<string, unknown>) }
+  for (const [k, x] of Object.entries(above)) ({ value: value[k], from: from[k] } = k in value ? over({ value: value[k], from: from[k] }, x, layer) : { value: x, from: tagged(x, layer) })
+  return { value, from }
+}
+export const mergedPolicy = (below: unknown, above: unknown): unknown => over({ value: below, from: undefined }, above, '').value
+
+// What `full` sets that `below` doesn't give it, or none if nothing: the
+// layer that, over `below`, makes `full`. A key `full` leaves out is none (a
+// whole policy's lists left out were none), so where `below` gives one it's
+// [] here.
+const emptyOf = (v: unknown): unknown => (isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptyOf(x)])) : [])
+function differenceOf(full: unknown, below: unknown): unknown {
+  if (!isObject(full) || !isObject(below)) return isDeepStrictEqual(full, below) ? undefined : full
+  const out: Record<string, unknown> = {}
+  for (const k of new Set([...Object.keys(full), ...Object.keys(below)])) {
+    const d = differenceOf(k in full ? full[k] : emptyOf(below[k]), below[k])
+    if (d !== undefined) out[k] = d
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+// Whether a local policy was written whole, as every policy was before
+// 2026-12-02: in an older form, or with every key a whole policy needs. One
+// that isn't is a layer, as written.
+function whole(v: Record<string, unknown>): boolean {
+  const conv = v.conversation_shaver_rules
+  if (upgraded(v) || ruledNow(v) || (isObject(conv) && Object.keys(conv).some(isOlderKey))) return true
+  try {
+    parsePolicy(v)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Part of the repo policy's upgrade; see BACKCOMPAT(2026-12-01) at
+// settleLocalPolicy().
+function localLayerOf(v: unknown, below: unknown, older = false): unknown {
+  if (!isObject(v) || (!older && !whole(v))) return v
+  const full = mergedPolicy(emptyOf(below), currentForm(v) ?? v)
+  const layer = (differenceOf(full, below) ?? {}) as Record<string, unknown>
+  if (!isDeepStrictEqual(mergedPolicy(below, layer), full)) throw new Error('policy: a whole local policy did not come out the same as a layer; it was left as it was')
+  return layer
+}
+
+// The layers below the local one, merged: the stock policy, and the org's
+// over it if there is one. Each checked as a layer, an error naming its file.
+function layerIn(dir: string, layer: PolicyLayer, v: unknown): Record<string, unknown> {
+  try {
+    return parsePolicy(v, true) as Record<string, unknown>
+  } catch (err) {
+    throw new Error(`${policyFileOf(dir, layer)}: ${(err as Error).message}`)
+  }
+}
+function belowLocal(dir: string): Merged {
+  let m: Merged = { value: {}, from: {} }
+  for (const layer of ['stock', 'org'] as const) if (existsSync(policyFileOf(dir, layer))) m = over(m, layerIn(dir, layer, readJson(policyFileOf(dir, layer))), layer)
+  return m
+}
+
+// The policy in force in `dir`, from its layers, and where each list came
+// from; none if there are no policy files. Nothing is written (settleLocalPolicy).
+export function layeredPolicy(dir: string): { policy: Policy; from: unknown } | undefined {
+  const below = belowLocal(dir)
+  const [file, old] = [policyFileOf(dir, 'local'), path.join(dir, 'policy.json')]
+  const local = existsSync(file) ? localLayerOf(readJson(file), below.value) : existsSync(old) ? localLayerOf(readJson(old), below.value, true) : undefined
+  const m = local === undefined ? below : over(below, layerIn(dir, 'local', local), 'local')
+  if (!Object.keys(m.value as object).length) return undefined
+  try {
+    return { policy: parsePolicy(m.value), from: m.from }
+  } catch (err) {
+    throw new Error(`the policy merged from ${POLICY_LAYERS.filter((l) => existsSync(policyFileOf(dir, l))).map((l) => `policy.${l}.json`).join(' over ')}: ${(err as Error).message}`)
+  }
+}
+
+// Puts the repo's policy.local.json in its current form, as the proxy
+// starts: written whole, it's written as a layer (the shim above), the old
+// text kept as .old; and with none, it's made empty.
 // BACKCOMPAT(2026-12-01)
-//   Before: the repo's own policy was policy.json, made from policy.default.json.
-//   Shim: a policy.json in `dir` with no policy.local.json beside it is renamed
-//   to policy.local.json, and its policy.json.old with it.
-//   Remove when: upgrading from before 2026-12-01 is no longer supported.
-export function renameOldPolicy(dir: string): void {
-  const [old, now] = [path.join(dir, 'policy.json'), path.join(dir, 'policy.local.json')]
-  if (!existsSync(old) || existsSync(now)) return
-  renameSync(old, now)
-  if (existsSync(`${old}.old`) && !existsSync(`${now}.old`)) renameSync(`${old}.old`, `${now}.old`)
+//   Before: the repo's own policy was policy.json until 2026-12-01, then
+//   policy.local.json until 2026-12-02, both copied whole from the stock
+//   policy, and used alone: nothing merged under it, so changes to the
+//   stock policy never reached it, and a key left out of it was none.
+//   Shim: a local policy written whole (whole() above, and every policy.json)
+//   is read by localLayerOf() as the policy it ran with, in the current form
+//   (currentForm, with its catch-up and the format changes under the other
+//   BACKCOMPAT(2026-12-01) below), keeping only what differs from the layers
+//   below, a list it left out being []; so an unchanged copy of the stock
+//   policy becomes {}. This function writes that as policy.local.json: a
+//   policy.json with none beside it is moved to policy.local.json.old, and a
+//   whole policy.local.json is copied there first.
+//   Remove when: upgrading from before 2026-12-02 is no longer supported,
+//   together with the other BACKCOMPAT(2026-12-01). A local file that sets
+//   every key would then be read as a layer, which gives the same policy.
+export function settleLocalPolicy(dir: string): void {
+  const [file, old] = [policyFileOf(dir, 'local'), path.join(dir, 'policy.json')]
+  const below = belowLocal(dir).value
+  if (!existsSync(file) && existsSync(old)) {
+    writeFileSync(file, fileText(localLayerOf(readJson(old), below, true) as Record<string, unknown>))
+    renameSync(old, `${file}.old`)
+    return
+  }
+  if (!existsSync(file)) return writeFileSync(file, '{}\n')
+  const v = readJson(file)
+  const layer = localLayerOf(v, below)
+  if (isDeepStrictEqual(layer, v)) return
+  copyFileSync(file, `${file}.old`)
+  writeFileSync(file, fileText(layer as Record<string, unknown>))
+}
+
+// The policy in force, as `shaver policy` shows it: each list's lines marked
+// with the layer it came from, [L]ocal, [O]rg or [S]tock.
+export function shownPolicy(policy: Policy, from: unknown): string {
+  const mark = (layer: unknown) => (typeof layer === 'string' && layer ? `[${layer[0].toUpperCase()}] ` : '    ')
+  const one = (r: object) => `{ ${Object.entries(r).map(([k, x]) => `${JSON.stringify(k)}: ${JSON.stringify(x)}`).join(', ')} }`
+  const lines = (v: unknown, f: unknown, pad: string, head: string, last: boolean): string[] => {
+    const end = last ? '' : ','
+    if (Array.isArray(v)) {
+      const m = mark(f)
+      if (!v.length) return [`${m}${pad}${head}[]${end}`]
+      return [`${m}${pad}${head}[`, ...v.map((r, i) => `${m}${pad}  ${isObject(r) ? one(r) : JSON.stringify(r)}${i < v.length - 1 ? ',' : ''}`), `${m}${pad}]${end}`]
+    }
+    if (!isObject(v)) return [`${mark(f)}${pad}${head}${JSON.stringify(v)}${end}`]
+    const entries = Object.entries(v)
+    if (!entries.length) return [`    ${pad}${head}{}${end}`]
+    return [`    ${pad}${head}{`, ...entries.flatMap(([k, x], i) => lines(x, (f as Record<string, unknown>)?.[k], pad + '  ', `${JSON.stringify(k)}: `, i === entries.length - 1)), `    ${pad}}${end}`]
+  }
+  return lines(policy, from, '', '', true).join('\n')
 }
 
 // The tool rules a policy gives `harness`; none without any.
@@ -317,8 +459,8 @@ function spanOf(text: string, name: string): { key: number; value: number; end: 
 //   memoir; a summary threshold of 20000 with the memoir's 15000 becomes
 //   15000; and reasoning dropped only at the end of a turn is also dropped
 //   after 20000 tokens. A policy saved in the logs is read as it ran, without
-//   the catch-up. renameOldPolicy() (above) moves the file to its new name
-//   first.
+//   the catch-up. settleLocalPolicy() (above) moves the file to its new name,
+//   as a layer once it's in this form.
 //   Remove when: upgrading from before 2026-12-01 is no longer supported, and
 //   policies saved in logs from before then are no longer read.
 // A policy in the current form, as a policy saved in the logs is read.
@@ -414,18 +556,30 @@ function keyedNow(v: Record<string, unknown>, older: boolean): Record<string, un
   }
 }
 
-export function loadPolicy(file: string): Policy | undefined {
-  if (!existsSync(file)) return undefined
-  const v = JSON.parse(readFileSync(file, 'utf8'))
-  if (!isObject(v)) return parsePolicy(v)
+// A whole policy, as a file is read, in the current form (the shims above,
+// with the catch-up), or none if it's in it already.
+function currentForm(v: Record<string, unknown>): Record<string, unknown> | undefined {
   const upgrade = upgraded(v)
   const caught = caughtUp(upgrade ?? v)
   const keyed = keyedNow(caught ?? upgrade ?? v, !!upgrade) ?? caught ?? upgrade
-  const now = ruledNow(keyed ?? v) ?? keyed
+  return ruledNow(keyed ?? v) ?? keyed
+}
+
+// A policy's text as the proxy writes a file: a top-level key to a line,
+// each rule on its own.
+const fileText = (v: Record<string, unknown>) => (Object.keys(v).length ? `{\n${Object.entries(v).map(([k, x]) => `  ${JSON.stringify(k)}: ${valueText(x)}`).join(',\n')}\n}\n` : '{}\n')
+
+// The whole policy in a file given with --policy, used alone, or none if
+// there is no file.
+export function loadPolicy(file: string): Policy | undefined {
+  if (!existsSync(file)) return undefined
+  const v = readJson(file)
+  if (!isObject(v)) return parsePolicy(v)
+  const now = currentForm(v)
   if (!now) return parsePolicy(v)
   const policy = parsePolicy(now)
   copyFileSync(file, `${file}.old`)
-  writeFileSync(file, `{\n${Object.entries(now).map(([k, x]) => `  ${JSON.stringify(k)}: ${valueText(x)}`).join(',\n')}\n}\n`)
+  writeFileSync(file, fileText(now))
   return policy
 }
 

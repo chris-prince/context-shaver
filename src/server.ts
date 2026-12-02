@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process'
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { zstdDecompressSync } from 'node:zlib'
@@ -40,7 +40,7 @@ import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, re
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
 import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
-import { forcedTrimOf, loadPolicy, parsePolicy, renameOldPolicy, seedPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
+import { forcedTrimOf, layeredPolicy, loadPolicy, parsePolicy, policyFileOf, POLICY_LAYERS, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
 import { lifetimeMs, modelOf, recorded } from './models.ts'
@@ -84,13 +84,12 @@ if (mode && mode !== 'passthrough') {
 }
 const passthrough = mode === 'passthrough'
 
-// The repo's policy.local.json is made from policy.stock.json the first time;
-// a --policy file given is taken as it is.
-if (!passthrough && a.policy === repoPolicy) {
-  renameOldPolicy(repo)
-  seedPolicy(repoPolicy, path.join(repo, 'policy.stock.json'))
-}
-const loaded = passthrough ? undefined : loadPolicy(a.policy)
+// Without --policy, the repo's layered policy (policy.ts, POLICY_LAYERS), its
+// local file made empty the first time; a --policy file given is the whole
+// policy, taken as it is.
+const layered = a.policy === repoPolicy
+if (!passthrough && layered) settleLocalPolicy(repo)
+const loaded = passthrough ? undefined : layered ? layeredPolicy(repo)?.policy : loadPolicy(a.policy)
 if (!loaded && !passthrough) console.error(`shaver: no policy at ${a.policy}, so requests pass through untrimmed`)
 const policy = loaded ?? {}
 const conversationRules = policy.conversation_shaver_rules ?? {}
@@ -586,9 +585,20 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
 // it, so neither means anything for another history. The protocol makes the
 // key unique among the conversations it serves (harness.ts, conversationId).
 
-// The answer to `shaver policy`: the policy file as it is now, which may differ
-// from what was loaded at startup if it was edited since.
+// The answer to `shaver policy`: the policy as its files are now, which may
+// differ from what was loaded at startup if they were edited since. The repo's
+// layered policy is shown merged, each list marked with the file it came from.
 function policyText(): string {
+  if (layered) {
+    try {
+      const now = layeredPolicy(repo)
+      if (!now) return `Shaver policy files not found, should be at ${policyFileOf(repo, 'local')} and ${policyFileOf(repo, 'stock')}`
+      const files = POLICY_LAYERS.filter((l) => existsSync(policyFileOf(repo, l))).map((l) => `[${l[0].toUpperCase()}] ${policyFileOf(repo, l)}`)
+      return 'Shaver policy in effect, each list from:\n' + files.join('\n') + '\n```json\n' + shownPolicy(now.policy, now.from) + '\n```'
+    } catch (err) {
+      return `Shaver policy files are invalid: ${(err as Error).message}`
+    }
+  }
   try {
     return '`' + a.policy + '`:\n```json\n' + readFileSync(a.policy, 'utf8').trimEnd() + '\n```'
   } catch {
@@ -1656,17 +1666,18 @@ async function optimize(command: string, proto: Protocol, h: Harness | undefined
   if (command !== ':shaver optimize') {
     const shown = proposal?.key === key ? proposal : undefined
     if (!shown) return NOTHING
-    // From the file as it is now, so edits by hand since the proxy started stay.
+    // From the files as they are now, so edits by hand since the proxy
+    // started stay; written to the local one when layered (policy.ts).
     let text: string
     try {
       text = readFileSync(a.policy, 'utf8')
     } catch {
       text = '{}\n'
     }
-    const { reply, text: written, next } = afterAnswer(shown, command.slice(':shaver optimize '.length), text, a.policy)
+    const { reply, text: written, next } = afterAnswer(shown, command.slice(':shaver optimize '.length), text, a.policy, layered ? layeredPolicy(repo)?.policy : undefined)
     if (written !== text) {
-      const now = parsePolicy(JSON.parse(written))
       writeFileSync(a.policy, written)
+      const now = layered ? layeredPolicy(repo)!.policy : parsePolicy(JSON.parse(written))
       if (shown.asking === 'skills') {
         policy.skill_shaver_rules = now.skill_shaver_rules
         skillsForcedAt = Date.now()

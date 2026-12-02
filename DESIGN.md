@@ -157,7 +157,7 @@ reported as that, with no registries offered.
 | `--port` | `18787` | Listens on 127.0.0.1 only. The scripts pass `SHAVER_PORT` here ([above](#running)) |
 | `--upstream` | `https://api.anthropic.com` | For requests that don't name one ([below](#when-the-model-is-already-proxied)) |
 | `--dir` | the repo's `proxy-data/` | Where `state/` and `logs/` go |
-| `--policy` | the repo's `policy.local.json` | The policy file to use (format documented below). If not specified, defaults to `policy.local.json` and if missing creates it from `policy.stock.json` |
+| `--policy` | the repo's policy files | The policy file to use, taken whole (format documented below). If not specified, the repo's `policy.local.json` over `policy.org.json` over `policy.stock.json` (see [Policy](#policy)) |
 | `--log-step-events` | off | Write the log (below) |
 | `--no-price-feed` | (the feed is on) | Don't check LiteLLM's prices ([below](#the-price-feed)); a `models.remote.json` already written stays in use until it's deleted |
 | `--cache-ttl-seconds` | `3600` | The longest cache TTL; a request's breakpoints or its model can make it shorter. Lower it only to test the cold path |
@@ -412,11 +412,29 @@ openai_base_url = "http://127.0.0.1:18787/harness/codex/via/https%3A%2F%2Fchatgp
 
 ## Policy
 
-The repo tracks only `policy.stock.json`. When the proxy starts with the
-repo's `policy.local.json` and there is none, it copies the stock one there;
-that copy is ignored by git, so edit it freely. To go back to the default, delete it and
-restart the proxy (`bin/run-proxy --restart`). To pass every request through
-untrimmed, make it `{}`.
+The policy is layered, as the model files are: `policy.local.json` over
+`policy.org.json` over `policy.stock.json`, all in the repo root. The repo
+tracks only the stock file. The org file is optional, a company's defaults.
+The local file is yours; when the proxy starts and there is none, it makes an
+empty one (`{}`), so the policy in effect is the stock one, and later changes
+to the stock policy reach you. Both are ignored by git.
+
+Objects merge key by key, at any depth. A list replaces the list below it
+whole, never spliced, since rules are tried in order and some only work
+together: a local `file_read_calls` hides the org's and stock's, and a local
+`claude` tool list hides the lower ones' `claude` list but not their `codex`
+one. A key left out takes the layer below's value; `[]` turns a list off.
+So put in `policy.local.json` only what you want to differ, each list whole.
+Each file is checked as it's read, an error naming the file, and the merged
+policy is checked whole. To go back to the default, make the local file `{}`
+and restart the proxy (`bin/run-proxy --restart`). A `--policy` file is the
+whole policy and used alone, with no layers.
+
+Before 2026-12-02 the local file was a whole copy of the stock policy (named
+`policy.json` before 2026-12-01). When the proxy starts with one, it rewrites
+it as only what differs from the layers below, a list it left out being `[]`,
+so an unchanged copy becomes `{}`; the policy in effect is the same. The old
+text is kept beside it as `policy.local.json.old`.
 
 The policy file has three sections: `conversation_shaver_rules` for the parts
 of the conversation, `tool_shaver_rules` for the tools and
@@ -424,8 +442,6 @@ of the conversation, `tool_shaver_rules` for the tools and
 rules and thresholds at the top level, `tool_list`, `tools_not_deferred`,
 `skill_list`, part rules timed by `on` and `wait`) is rewritten in this one
 when the proxy starts, the old text kept beside it as `policy.local.json.old`.
-A `policy.json` from before 2026-12-01 is renamed `policy.local.json` when the
-proxy starts, if there isn't one already.
 
 `conversation_shaver_rules` gives each kind of part a list of rules. A rule is
 due once its item's request or turn is among the completed ones, leaving out
@@ -1275,7 +1291,10 @@ Scripts:
   Completions, and one more message item on Responses. The answer and the
   command are stripped from every later request too, and an answer after a
   mid-turn `shaver optimize` answers it as usual.
-  `shaver policy` shows the policy file the same way, as it is on disk now.
+  `shaver policy` shows the policy in effect the same way, from the files as
+  they are on disk now: the layers merged, each list's lines marked with the
+  file it came from, `[L]` local, `[O]` org or `[S]` stock; a `--policy` file
+  is shown as it is.
   `shaver info all` adds up the costs of every conversation with a journal
   (`src/totals.ts`), replaying each as its own `shaver info` does, then one
   entry per harness and model. Requests that weren't journaled (side requests

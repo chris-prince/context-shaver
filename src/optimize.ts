@@ -8,7 +8,7 @@
 
 import { withPicked } from './defer.ts'
 import type { Harness } from './harness.ts'
-import { parsePolicy, withList } from './policy.ts'
+import { parsePolicy, withList, type Policy } from './policy.ts'
 import { withLines, type Skill } from './skills.ts'
 import { counted } from './stats.ts'
 
@@ -82,8 +82,10 @@ export function skillsAsked(shown: Proposal, skills: Skills): { reply: string; n
 // next, if anything. An answer names every item to have trimmed, deferred or
 // dropped, so those not named are turned back; `keep` leaves them all as they are. A
 // tool answer changes only its harness's rules. Its `next` asks about skills,
-// whose question skillsAsked adds.
-export function afterAnswer(shown: Proposal, answer: string, text: string, file: string): { reply: string; text: string; next?: Proposal } {
+// whose question skillsAsked adds. The rules changed start from those in
+// effect, `inForce` (the file's own if it's the whole policy), and the list
+// changed is written to the file whole, as a list replaces the layers' below.
+export function afterAnswer(shown: Proposal, answer: string, text: string, file: string, inForce?: Policy): { reply: string; text: string; next?: Proposal } {
   const tools = typeof shown.tools === 'string' ? { harness: { name: '' }, action: 'defer' as const, names: [], chosen: [] } : shown.tools
   const items = shown.asking === 'skills' ? shown.skills.map((s) => s.name) : tools.names
   const on = new Set(shown.asking === 'skills' ? shown.trimmed : tools.chosen)
@@ -92,13 +94,14 @@ export function afterAnswer(shown: Proposal, answer: string, text: string, file:
   const picked = new Set(answer === 'all' ? items : answer === 'keep' ? on : items.filter((_, i) => numbers.includes(i + 1)))
   const changes = items.filter((name) => picked.has(name) !== on.has(name)).length
   let written = text
-  const policy = parsePolicy(JSON.parse(text))
+  const own = parsePolicy(JSON.parse(text), true)
+  const policy = inForce ?? own
   if (changes && shown.asking === 'skills') {
     const lines = Object.fromEntries([...picked].map((name) => [name, shown.lines[name]]))
     written = withList(text, 'skill_shaver_rules', withLines(policy.skill_shaver_rules ?? [], shown.skills, lines))
   } else if (changes) {
     const { name } = tools.harness
-    const lists = { ...policy.tool_shaver_rules, [name]: withPicked(policy.tool_shaver_rules?.[name] ?? [], items, picked, tools.action, tools.harness.alwaysLoaded) }
+    const lists = { ...own.tool_shaver_rules, [name]: withPicked(policy.tool_shaver_rules?.[name] ?? [], items, picked, tools.action, tools.harness.alwaysLoaded) }
     written = withList(text, 'tool_shaver_rules', lists)
   }
   const done = [`Modified ${counted(changes, shown.asking === 'skills' ? 'skill' : 'tool')} in shaver policy file.`, file]

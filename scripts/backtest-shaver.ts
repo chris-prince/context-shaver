@@ -28,7 +28,7 @@
 // received where they were logged (server.ts, received), and as sent before
 // that. Each conversation's line is printed as it finishes, the totals at the
 // end; --out writes each request's cost too. Every horizon is priced under
-// POLICY (else policy.local.json, else policy.stock.json). Where every request of a conversation names the
+// POLICY (else the repo's layered policy). Where every request of a conversation names the
 // policy it ran under (log.ts, writePolicy), it is also priced as the proxy
 // ran it, each request under its own policy at its model's horizon, and the
 // horizons' percentages are against that; elsewhere they're against the
@@ -59,7 +59,7 @@ import { ccVersion, folded, keptTokens, type Keep } from '../src/compact-keep.ts
 import { harnessOf, NO_CONVENTIONS, type Harness } from '../src/harness.ts'
 import { history } from '../src/journal.ts'
 import { modelFor, PROMPTS_KEPT, SINCE, type Model } from '../src/models.ts'
-import { forcedTrimOf, loadPolicy, policyNow, textRules, type PartRules, type Policy } from '../src/policy.ts'
+import { forcedTrimOf, layeredPolicy, loadPolicy, policyNow, textRules, type PartRules, type Policy } from '../src/policy.ts'
 import { isCompaction, isSideRequest, keyOf, promptTokens, type Stats, withoutSideRequest } from '../src/stats.ts'
 import { mergedOf, promptHash, promptsOf, summarized, validChain, type Summary } from '../src/summary.ts'
 import { messagesOf, objectsOf, receivedOf } from '../src/log.ts'
@@ -99,12 +99,11 @@ const rulesOf = (p: Policy): Rules => ({ rules: p.conversation_shaver_rules ?? {
 // How many of `chain`'s oldest records the memoir holds, as the proxy works
 // it out on each record's arrival (server.ts, after a summary).
 const mergedIn = (chain: readonly Summary[], memoirAt?: number) => (memoirAt ? chain.reduce((m, _, k) => mergedOf(chain.slice(0, k + 1), m, memoirAt), 0) : 0)
-// The proxy makes policy.local.json from policy.stock.json when it first
-// starts, so a checkout it hasn't run in has only the stock one; that's priced
-// as is.
-const policyFile = process.env.POLICY ?? [path.join(root, 'policy.local.json'), path.join(root, 'policy.stock.json')].find(existsSync)!
-const policy = loadPolicy(policyFile)
-if (!policy) throw new Error(`no policy file at ${policyFile}`)
+// POLICY is a whole policy, as --policy is to the proxy; else the repo's
+// layered policy, as the proxy reads it (policy.ts, layeredPolicy), its files
+// left as they are.
+const policy = process.env.POLICY ? loadPolicy(process.env.POLICY) : layeredPolicy(root)?.policy
+if (!policy) throw new Error(`no policy file at ${process.env.POLICY ?? root}`)
 const given = rulesOf(policy)
 const dirs = args.length ? args : readdirSync(path.join(root, 'proxy-data/logs'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(root, 'proxy-data/logs', d.name))
 

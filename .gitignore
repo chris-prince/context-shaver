@@ -3,6 +3,7 @@ __pycache__/
 local/
 /policy.local.json
 /policy.local.json.old
+/policy.org.json
 .DS_Store
 /models.local.json
 /models.org.json

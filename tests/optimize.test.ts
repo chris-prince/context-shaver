@@ -186,6 +186,18 @@ test('a tool answer that changes nothing leaves the file as it was', () => {
   }
 })
 
+test("with layered files, an answer starts from the rules in effect and writes the list it changes whole into the local file", () => {
+  const inForce = rulesIn(file({
+    tool_shaver_rules: { claude: [{ name: 'NotebookEdit', action: 'keep' }, { name: '*', action: 'defer' }], codex: [{ name: '*', action: 'defer' }] },
+    skill_shaver_rules: [{ name: 'org-*', action: 'drop' }],
+  }))
+  const local = '{\n  "conversation_shaver_rules": { "reasoning": [] }\n}\n'
+  const tools = JSON.parse(afterAnswer(proposal({ asking: 'tools' }), '2', local, '/p', inForce).text)
+  assert.deepEqual(tools, { conversation_shaver_rules: { reasoning: [] }, tool_shaver_rules: { claude: [{ name: 'Agent', action: 'keep' }, { name: 'NotebookEdit', action: 'keep' }, { name: '*', action: 'defer' }] } })
+  const skillsOut = JSON.parse(afterAnswer(proposal(), '1', '{}\n', '/p', inForce).text)
+  assert.deepEqual(skillsOut, { skill_shaver_rules: [stub(skills[0], 'Alpha line'), { name: 'org-*', action: 'drop' }] })
+})
+
 test('a skill answer that changes nothing says so', () => {
   assert.equal(afterAnswer(proposal(), 'keep', file({}), '/p').reply, 'Modified 0 skills in shaver policy file.\n/p')
 })

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { blocks, clockNow, clockOf, isPrompt, requestsOf, turnsOf, type ApiMsg, type Clock } from '../src/items.ts'
 import { hash } from '../src/log.ts'
-import { afterOf, forcedTrimOf, loadPolicy, parsePolicy, policyNow, renameOldPolicy, seedPolicy, skillRulesNow, textRules, treatment, upgraded, withList, type PartRules } from '../src/policy.ts'
+import { afterOf, forcedTrimOf, loadPolicy, parsePolicy, policyNow, layeredPolicy, mergedPolicy, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, treatment, upgraded, withList, type PartRules } from '../src/policy.ts'
 import { shaveSkills, type SkillRule } from '../src/skills.ts'
 import { anchored, apply, counting, decide, entriesOf, freedSystem, isStubbed, liveEnd, markedTtl, positionsOf, reachOf, readThrough, seedOf, settledEnd, sizeOf, STUB, stub, stubHeredocs, transitions, trimmedEnd, trimmedInTurn, fullyTrimmed, markedSystem, unmarked, type Applied, wholeSeedOf, writeCost } from '../src/trim.ts'
 import { modelOf } from '../src/models.ts'
@@ -311,33 +311,141 @@ test('a rewritten policy reads back every setting as it was, plain values includ
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), now)
 })
 
-// BACKCOMPAT(2026-12-01): tests renameOldPolicy's shim (policy.ts). Remove with it.
-test('an old policy.json becomes policy.local.json once, with its backup, and never replaces one', () => {
+// A folder with the repo's stock policy and `files` (layer: contents) beside it.
+const stockText = readFileSync(path.join(import.meta.dirname, '..', 'policy.stock.json'), 'utf8')
+const stockPolicy = JSON.parse(stockText)
+const layers = (files: Record<string, unknown> = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
-  const [old, now] = [path.join(dir, 'policy.json'), path.join(dir, 'policy.local.json')]
-  writeFileSync(old, '{"a":1}')
-  writeFileSync(`${old}.old`, '{"b":1}')
-  renameOldPolicy(dir)
-  assert.equal(readFileSync(now, 'utf8'), '{"a":1}')
-  assert.equal(readFileSync(`${now}.old`, 'utf8'), '{"b":1}')
-  assert.ok(!existsSync(old) && !existsSync(`${old}.old`))
-  writeFileSync(old, '{"c":1}')
-  renameOldPolicy(dir)
-  assert.equal(readFileSync(now, 'utf8'), '{"a":1}')
-  assert.ok(existsSync(old))
+  writeFileSync(path.join(dir, 'policy.stock.json'), stockText)
+  for (const [name, v] of Object.entries(files)) writeFileSync(path.join(dir, name), typeof v === 'string' ? v : JSON.stringify(v))
+  return dir
+}
+const fileIn = (dir: string, name: string) => readFileSync(path.join(dir, name), 'utf8')
+const readIn = (dir: string, name: string) => JSON.parse(fileIn(dir, name))
+const trimAt = (n: string) => [{ action: 'trim', eligible_within: n, if_saves_at_least: n }]
+
+test('policy layers merge objects key by key at any depth, and a list replaces the ones below it whole', () => {
+  const merged = mergedPolicy({ a: { x: [1, 2], y: [3] }, b: [4], c: { d: { e: [5] } } }, { a: { x: [9] }, b: [], c: { d: { f: [6] } }, g: [7] })
+  assert.deepEqual(merged, { a: { x: [9], y: [3] }, b: [], c: { d: { e: [5], f: [6] } }, g: [7] })
+  const read = [{ action: 'stub', eligible_after: '1 request' }]
+  const dir = layers({
+    'policy.org.json': { conversation_shaver_rules: { shell_calls: read, reasoning: [] }, before_autocompact_rules: trimAt('9000 tokens'), tool_shaver_rules: { codex: [{ name: '*', action: 'defer' }] } },
+    'policy.local.json': { conversation_shaver_rules: { shell_calls: [] }, tool_shaver_rules: { claude: [{ name: 'x', action: 'keep' }] } },
+  })
+  const { policy: p, from } = layeredPolicy(dir)!
+  const c = p.conversation_shaver_rules!
+  assert.deepEqual(c.shell_calls, [])
+  assert.deepEqual(c.reasoning, [])
+  assert.deepEqual(c.file_read_calls, stockPolicy.conversation_shaver_rules.file_read_calls)
+  assert.deepEqual(p.before_autocompact_rules, trimAt('9000 tokens'))
+  assert.deepEqual(p.tool_shaver_rules, { claude: [{ name: 'x', action: 'keep' }], codex: [{ name: '*', action: 'defer' }] })
+  assert.deepEqual(from, {
+    conversation_shaver_rules: { ...Object.fromEntries(Object.keys(c).map((k) => [k, 'stock'])), shell_calls: 'local', reasoning: 'org' },
+    tool_shaver_rules: { claude: 'local', codex: 'org' },
+    skill_shaver_rules: 'stock',
+    before_autocompact_rules: 'org',
+  })
 })
 
-test('a missing policy file is made from the stock one, and an edited one is kept', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
-  const [file, from] = [path.join(dir, 'policy.local.json'), path.join(dir, 'policy.stock.json')]
-  seedPolicy(file, from)
-  assert.throws(() => readFileSync(file))
-  writeFileSync(from, '{"tool":[]}')
-  seedPolicy(file, from)
-  assert.equal(readFileSync(file, 'utf8'), '{"tool":[]}')
-  writeFileSync(file, '{}')
-  seedPolicy(file, from)
-  assert.equal(readFileSync(file, 'utf8'), '{}')
+test('shaver policy marks each list line with the layer it came from', () => {
+  const dir = layers({ 'policy.local.json': { conversation_shaver_rules: { reasoning: [] }, skill_shaver_rules: [{ name: 'a', action: 'drop' }, { name: 'b', action: 'drop' }] } })
+  const { policy: p, from } = layeredPolicy(dir)!
+  const shown = shownPolicy(p, from)
+  assert.deepEqual(JSON.parse(shown.replace(/^\[[LOS]\] |^    /gm, '')), p)
+  const lines = shown.split('\n')
+  assert.ok(lines.includes('[L]     "reasoning": [],'))
+  assert.ok(lines.includes('[S]     "file_read_calls": ['))
+  assert.ok(lines.includes('[S]       { "action": "drop", "eligible_after": "4 requests" },'))
+  assert.ok(lines.includes('[L]   "skill_shaver_rules": ['))
+  assert.ok(lines.includes('[L]     { "name": "b", "action": "drop" }'))
+  assert.ok(lines.includes('[L]   ]'))
+  assert.ok(lines.includes('      "conversation_shaver_rules": {'))
+  assert.equal(lines[0], '    {')
+})
+
+test('a bad layer stops loading with its file named, and so does a merged policy missing a kind', () => {
+  assert.throws(() => layeredPolicy(layers({ 'policy.org.json': { conversation_shaver_rules: { shell_calls: [{ action: 'nuke', eligible_after: '1 turn' }] } } })), /policy\.org\.json: policy: bad shell_calls rule/)
+  assert.throws(() => layeredPolicy(layers({ 'policy.local.json': '{ nope' })), /policy\.local\.json: /)
+  const noReasoning = structuredClone(stockPolicy)
+  delete noReasoning.conversation_shaver_rules.reasoning
+  const dir = layers()
+  writeFileSync(path.join(dir, 'policy.stock.json'), JSON.stringify(noReasoning))
+  assert.throws(() => layeredPolicy(dir), /merged from policy\.stock\.json: policy: conversation_shaver_rules needs reasoning/)
+})
+
+test('the local policy is made empty when there is none, and a layer is never rewritten', () => {
+  const dir = layers()
+  settleLocalPolicy(dir)
+  assert.equal(fileIn(dir, 'policy.local.json'), '{}\n')
+  assert.deepEqual(layeredPolicy(dir)!.policy, stockPolicy)
+  const own = '{"conversation_shaver_rules": {"reasoning": []}}'
+  writeFileSync(path.join(dir, 'policy.local.json'), own)
+  settleLocalPolicy(dir)
+  assert.equal(fileIn(dir, 'policy.local.json'), own)
+  assert.ok(!existsSync(path.join(dir, 'policy.local.json.old')))
+})
+
+// BACKCOMPAT(2026-12-02): tests localLayerOf's shim (policy.ts). Remove with it.
+test('a local policy written whole becomes what differs from the layers below, keeping its old text, once', () => {
+  // A copy of the stock policy becomes empty.
+  const copy = layers({ 'policy.local.json': stockText })
+  settleLocalPolicy(copy)
+  assert.equal(fileIn(copy, 'policy.local.json'), '{}\n')
+  assert.equal(fileIn(copy, 'policy.local.json.old'), stockText)
+  // One with changes keeps only them; a list it left out was none, so it's [].
+  const own = structuredClone(stockPolicy)
+  own.conversation_shaver_rules.reasoning = [{ action: 'drop', eligible_after: '1 turn' }]
+  own.tool_shaver_rules = { claude: [{ name: 'Bash', action: 'keep' }, { name: '*', action: 'defer' }] }
+  delete own.skill_shaver_rules
+  const org = { skill_shaver_rules: [{ name: 'x', action: 'drop' }], before_autocompact_rules: trimAt('20000 tokens') }
+  const dir = layers({ 'policy.org.json': org, 'policy.local.json': own })
+  const before = layeredPolicy(dir)!.policy
+  settleLocalPolicy(dir)
+  assert.deepEqual(readIn(dir, 'policy.local.json'), {
+    conversation_shaver_rules: { reasoning: own.conversation_shaver_rules.reasoning },
+    tool_shaver_rules: own.tool_shaver_rules,
+    skill_shaver_rules: [],
+    before_autocompact_rules: [],
+  })
+  assert.deepEqual(layeredPolicy(dir)!.policy, before)
+  assert.deepEqual(layeredPolicy(dir)!.policy, { ...own, conversation_shaver_rules: own.conversation_shaver_rules, skill_shaver_rules: [], before_autocompact_rules: [] })
+  // Read as a layer from then on: settling again changes nothing, .old included.
+  const [text, old] = [fileIn(dir, 'policy.local.json'), fileIn(dir, 'policy.local.json.old')]
+  settleLocalPolicy(dir)
+  assert.equal(fileIn(dir, 'policy.local.json'), text)
+  assert.equal(fileIn(dir, 'policy.local.json.old'), old)
+  // One in an older form is upgraded first, its forced trim kept.
+  const older = { ...stockPolicy, force_trim_before_autocompact: { on_proximity_to_autocompact: '30000 tokens' } }
+  const up = layers({ 'policy.local.json': older })
+  settleLocalPolicy(up)
+  assert.deepEqual(readIn(up, 'policy.local.json'), { before_autocompact_rules: trimAt('30000 tokens') })
+})
+
+// BACKCOMPAT(2026-12-01): tests settleLocalPolicy's shim for policy.json (policy.ts). Remove with it.
+test('an old policy.json becomes policy.local.json as a layer, itself kept as .old, and never replaces one', () => {
+  // As c7bbb59 wrote one: the thresholds as an object, the forced trim as one.
+  const c7 = {
+    ...stockPolicy,
+    conversation_shaver_rules: { ...stockPolicy.conversation_shaver_rules, user_and_assistant_text: { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 } },
+    force_trim_before_autocompact: { on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '20000 tokens' },
+  }
+  const text = JSON.stringify(c7, null, 2)
+  const dir = layers({ 'policy.json': text, 'policy.json.old': '{"b":1}' })
+  assert.deepEqual(layeredPolicy(dir)!.policy, { ...stockPolicy, before_autocompact_rules: trimAt('20000 tokens') })
+  settleLocalPolicy(dir)
+  assert.deepEqual(readIn(dir, 'policy.local.json'), { before_autocompact_rules: trimAt('20000 tokens') })
+  assert.equal(fileIn(dir, 'policy.local.json.old'), text)
+  assert.ok(!existsSync(path.join(dir, 'policy.json')))
+  assert.equal(fileIn(dir, 'policy.json.old'), '{"b":1}')
+  // A policy.json read whole even where it would read as a layer: {} trimmed nothing.
+  const empty = layers({ 'policy.json': '{}' })
+  settleLocalPolicy(empty)
+  const none = layeredPolicy(empty)!.policy
+  assert.ok(Object.values(none.conversation_shaver_rules!).every((rs) => Array.isArray(rs) && !rs.length))
+  // Once there is a policy.local.json, a policy.json is left alone.
+  writeFileSync(path.join(empty, 'policy.json'), text)
+  settleLocalPolicy(empty)
+  assert.ok(existsSync(path.join(empty, 'policy.json')))
 })
 
 test('with no rules, requests pass through', () => {
