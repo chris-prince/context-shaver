@@ -704,7 +704,10 @@ files in the repo root, highest priority first:
 | remote | `models.remote.json` | ignored | the proxy, from the [price feed](#the-price-feed) |
 | stock | `models.stock.json` | tracked | shaver's releases |
 
-A missing file means that layer isn't there. The files are JSON, with
+A missing file means that layer isn't there. Under node's test runner the
+repo's folder gives the stock file alone, so the tests and the proxies they
+start see the same models on every machine; a test of the layers writes its
+own in a folder of its own. The files are JSON, with
 whole-line `//` comments allowed, and nest three levels, from the least
 specific: a creator (`openai`), its `families` (`gpt-sol`), and their `models`
 (`gpt-6.2-sol`). Any level may set any of a model's fields:

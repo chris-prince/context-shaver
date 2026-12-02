@@ -140,9 +140,16 @@ function check(e: unknown, where: string, children: string[], provider = false):
 // The layers that are there, highest first.
 export type Table = { layer: Layer; file: string; models: ModelFile }[]
 
+// Under node's test runner, which sets NODE_TEST_CONTEXT in each test file's
+// process and so in the processes it starts, such as a test's proxy, the
+// repo's folder gives the stock file alone: what the tests see doesn't
+// depend on this machine's price feed or local and org files. A test of the
+// layers builds them in a folder of its own.
+const stockOnly = (dir: string) => dir === ROOT && !!process.env.NODE_TEST_CONTEXT
+
 export function load(dir = ROOT): Table {
   const t: Table = []
-  for (const layer of LAYERS) {
+  for (const layer of stockOnly(dir) ? (['stock'] as const) : LAYERS) {
     const file = fileOf(dir, layer)
     if (existsSync(file)) t.push({ layer, file, models: parse(readFileSync(file, 'utf8'), file) })
   }
