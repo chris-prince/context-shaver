@@ -121,19 +121,18 @@ const version = (() => {
   try { changed = !!execFileSync('git', ['-C', import.meta.dirname, 'status', '--porcelain', '.'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch {}
   return commit.slice(0, 8) + (changed ? '+uncommitted' : '')
 })()
-// What a gateway is told of the proxy on each request (gateway.ts), if the
-// headers are asked for: its version and policy, and the cost its sessions
-// have yet to report, kept across restarts in state/unreported.json. A stop by
-// signal exits as a stop by run-proxy does, so it's saved then too.
-// Passthrough, which prices nothing and keeps no state, reports no cost.
+// What a gateway is told of the proxy (gateway.ts), if the headers are asked
+// for: each response's report, on the session's next upstream send,
+// kept across restarts in state/unreported.json. A stop by signal exits as a
+// stop by run-proxy does, so it's saved then too. Passthrough, which prices
+// nothing and keeps no state, sends its version and policy on each request.
 if (headerPrefix && !validPrefix(headerPrefix)) {
   console.error(`shaver: SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX is "${headerPrefix}", which can't start a header name; use letters, digits and hyphens`)
   process.exit(1)
 }
 // The policy's hash, as the gateway header and `shaver info` give it.
 const policyId = passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none'
-const gatewayTags = headerPrefix ? tags(headerPrefix, version, policyId) : {}
-const unreported = headerPrefix && !passthrough ? new Unreported(headerPrefix) : undefined
+const unreported = headerPrefix && !passthrough ? new Unreported(headerPrefix, version, policyId) : undefined
 if (unreported) {
   const file = path.join(stateDir, 'unreported.json')
   unreported.load(file)
@@ -141,8 +140,6 @@ if (unreported) {
   process.on('SIGINT', () => process.exit(130))
   process.on('SIGTERM', () => process.exit(143))
 }
-// A request's headers to send on, with the gateway's tags.
-const taggedFrom = (from: IncomingHttpHeaders, zstd: boolean) => ({ ...forwarded(from, zstd), ...gatewayTags })
 
 // A conversation's applied clock; the cache entries its answered requests
 // wrote or read, by prefix hash, with when (trim.ts, positionsOf); and the
@@ -933,7 +930,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
             said += t
             res.write(r.text(t))
           }
-          const text = await answerOf(command, proto, h, key, { ...body, messages: msgs }, c.render, upstream + url, taggedFrom(req.headers, zstd), say).catch(internalError)
+          const text = await answerOf(command, proto, h, key, { ...body, messages: msgs }, c.render, upstream + url, forwarded(req.headers, zstd), say).catch(internalError)
           return void res.end(r.text(text) + r.end(said + text))
         }
         // Commands sent mid-turn wait for a response that ends the turn.
@@ -993,7 +990,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       console.error('shaver: request left untrimmed:', err)
     }
   }
-  const headers = taggedFrom(req.headers, zstd)
+  const headers = forwarded(req.headers, zstd)
   const abort = new AbortController()
   const usage = proto.usageReader()
   // A client that leaves once its answer is complete hasn't interrupted it:
@@ -1004,16 +1001,25 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // A Responses one may carry explicit breakpoints (breakpoints.ts).
   const sender = served && proto.name === 'messages' ? fetchBound : proto.markable ? fetchMarked : fetch
   // `q`, the request prepared, says whether its conversation asks drop_block.
-  // The cost the session has yet to report goes on the first upstream send
-  // only, here or in the sender's own resend: a request sent again after a
-  // refusal would count it twice (gateway.ts).
-  const session = key && sessionIn(key)
-  let reported: Record<string, string> = unreported?.report(session, c?.body.model ?? 'unknown') ?? {}
-  const send = (body: Buffer | undefined, q?: Prepared) => {
+  // Each upstream send of a served request, the sender's own resends too,
+  // carries its session's oldest report (gateway.ts), and each
+  // response gets one of its own, in the state its send went in (`state`):
+  // a send after a refusal reports that refusal, and the last response is
+  // reported once it's known, below. A request not shaved by the policy is
+  // `frozen`: sent as the last shape that worked, its shaving frozen, or as
+  // it came after a refusal.
+  const session = served && key ? sessionIn(key) : undefined
+  const model = c?.body.model ?? 'unknown'
+  let state: string | undefined
+  const next = (now: string) => () => {
+    if (state) unreported?.refused(session, model, state)
+    state = now
+    return unreported?.report(session) ?? {}
+  }
+  const send = (body: Buffer | undefined, q?: Prepared, asCame = false) => {
     const init = { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body, signal: abort.signal }
-    const once = reported
-    reported = {}
-    return sender === fetchBound ? fetchBound(upstream + url, init, !!q?.refusals.dropUnbound, once) : sender === fetchMarked ? fetchMarked(upstream + url, init, once) : fetch(upstream + url, { ...init, headers: { ...headers, ...once } })
+    const each = next(asCame || q?.freeze.mode === 'frozen' ? 'frozen' : policyId)
+    return sender === fetchBound ? fetchBound(upstream + url, init, !!q?.refusals.dropUnbound, each) : sender === fetchMarked ? fetchMarked(upstream + url, init, each) : fetch(upstream + url, { ...init, headers: { ...init.headers, ...each() } })
   }
   if (p?.freeze.mode === 'retry') console.error(`${new Date().toISOString()} shaver: shave tried again for ${p.key}, frozen since ${load(p.key)?.frozen?.since}: it saves ${p.freeze.gap} tokens a request`)
   let up = await send(p?.body ?? raw, p)
@@ -1087,7 +1093,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       console.error(`shaver: changed request refused, sent as it came: ${errorShape(text)}`)
       failed(up.status, text, { resent: true, sent: shape })
       ;[resent, p] = [p, undefined]
-      up = await send(original)
+      up = await send(original, undefined, true)
       attempts.push({ sent: 'original', status: up.status })
     }
   } else if (p) attempts.push({ sent: shapeOf(p), status: up.status })
@@ -1108,6 +1114,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const text = Buffer.from(await up.arrayBuffer())
     console.error(`${new Date().toISOString()} shaver: upstream answered ${up.status} to ${req.method} ${upstream}${url.split('?')[0]}: ${errorShape(text.toString('utf8'))}`)
     failed(up.status, text.toString('utf8'))
+    if (state) unreported?.refused(session, model, state)
     res.writeHead(up.status, out)
     return void res.end(text)
   }
@@ -1127,9 +1134,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     for (const q of [p, resent]) if (asked && q?.logLine) Object.assign(q.logLine, asked)
     journaling(url.split('?')[0], () => {
       const body = c?.body
-      // What this request added to its conversation's cost accrues to its
-      // session, to go on the session's next request with its model; a
-      // request with no session (no messages) has none to go on.
+      // What this request added to its conversation's cost is its answer's
+      // report, to go on the session's next upstream send; a request
+      // with no session (no messages) has none to go on.
       const counted = p && !cut ? p.key : resent && !cut ? resent.key : bareKey()
       const was = currentOf(counted).cost
       // A request sent as the client sent it, not as the proxy prepared it,
@@ -1149,7 +1156,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const log = !a['log-step-events'] ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
         answeredBare(bareKey(), b, log)
       }
-      unreported?.accrue(session, body?.model ?? 'unknown', was, currentOf(counted).cost)
+      if (state) unreported?.accrue(session, model, state, was, currentOf(counted).cost)
     })
   }
   // A response ending the turn gets the answers to the commands sent during
@@ -1214,7 +1221,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
   const usage = proto.usageReader()
   res.on('close', () => res.writableFinished || usage.done || abort.abort())
   const time = new Date().toISOString()
-  const up = await fetch(upstream + url, { method: req.method, headers: taggedFrom(req.headers, false), body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
+  const up = await fetch(upstream + url, { method: req.method, headers: { ...forwarded(req.headers, false), ...(headerPrefix && tags(headerPrefix, version, policyId)) }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
   // Logged once: when the answer is complete, cut off or refused.
   const served = req.method === 'POST' && (compacts(url) || proto.serves(url.split('?')[0])) && read.length > 0
   let logged = false

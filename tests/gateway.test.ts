@@ -22,24 +22,36 @@ test("a policy's hash is of what it says, not its layout or its optimized lists"
   assert.match(policyHash(p), /^[0-9a-f]{12}$/)
 })
 
-test('what a session has yet to report, by model, is reported once', () => {
-  const u = new Unreported(H)
-  u.accrue('s', 'opus', cost(1, 0.5), cost(1.3, 0.6))
-  u.accrue('s', 'opus', cost(0, 0), cost(0.2, 0.2))
-  u.accrue('s', 'haiku', cost(0, 0), cost(0.01, 0.01))
-  assert.deepEqual(u.report('s', 'opus'), { [`${H}-list-cost-usd`]: '0.30000000', [`${H}-list-savings-estimated-usd`]: '0.20000000' })
-  assert.deepEqual(u.report('s', 'opus'), {})
-  assert.deepEqual(u.report('other', 'haiku'), {})
-  assert.equal(u.report('s', 'haiku')[`${H}-list-cost-usd`], '0.01000000')
+const report = (policy: string, cost?: string, savings?: string, model = 'opus') => ({
+  [`${H}-version-hash`]: 'v1', [`${H}-policy-hash`]: policy, [`${H}-model`]: model,
+  ...(cost && { [`${H}-list-cost-usd`]: cost }), ...(savings && { [`${H}-list-savings-estimated-usd`]: savings }),
 })
 
-test('a summary fork is cost and negative saving; an unpriced or sessionless cost, nothing', () => {
-  const u = new Unreported(H)
+// One queue a session, whatever the models: a report names its own model,
+// for whichever of the session's requests carries it.
+test("each response's report goes out once, oldest first, by session, naming its model", () => {
+  const u = new Unreported(H, 'v1', 'hash1')
+  u.accrue('s', 'opus', 'hash1', cost(1, 0.5), cost(1.3, 0.6))
+  u.refused('s', 'opus', 'hash1')
+  u.accrue('s', 'haiku', 'hash1', cost(0, 0), cost(0.01, 0.01))
+  u.accrue('s', 'opus', 'frozen', cost(0, 0), cost(0.2, 0.2))
+  assert.deepEqual(u.report('s'), report('hash1', '0.10000000', '0.20000000'))
+  assert.deepEqual(u.report('s'), report('hash1'), 'a refusal: its state, no amounts')
+  assert.deepEqual(u.report('s'), report('hash1', '0.01000000', '0.00000000', 'haiku'))
+  assert.deepEqual(u.report('s'), report('frozen', '0.20000000', '0.00000000'))
+  assert.deepEqual(u.report('s'), {})
+  assert.deepEqual(u.report('other'), {})
+})
+
+test("a summary fork is cost and negative saving under the policy; an unpriced answer, a report with no amounts; a sessionless one, nothing", () => {
+  const u = new Unreported(H, 'v1', 'hash1')
   u.accrueFork('s', 'opus', 0.05)
-  assert.deepEqual(u.report('s', 'opus'), { [`${H}-list-cost-usd`]: '0.05000000', [`${H}-list-savings-estimated-usd`]: '-0.05000000' })
-  u.accrue('s', 'opus', cost(1, 1), undefined)
-  u.accrue(undefined, 'opus', cost(0, 0), cost(1, 1))
-  assert.deepEqual(u.report('s', 'opus'), {})
+  assert.deepEqual(u.report('s'), report('hash1', '0.05000000', '-0.05000000'))
+  u.accrue('s', 'opus', 'frozen', cost(1, 1), undefined)
+  assert.deepEqual(u.report('s'), report('frozen'))
+  u.accrue(undefined, 'opus', 'hash1', cost(0, 0), cost(1, 1))
+  u.refused(undefined, 'opus', 'hash1')
+  assert.deepEqual(u.report('s'), {})
 })
 
 test("a conversation's session is the session ID its key starts with, or the key", () => {
@@ -52,40 +64,53 @@ test("a conversation's session is the session ID its key starts with, or the key
 
 test('what is unreported survives a restart, once: saved at exit, read and deleted at startup', () => {
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'gateway-')), 'unreported.json')
-  const before = new Unreported(H)
-  before.accrue('s', 'opus', cost(0, 0), cost(0.3, 0.1))
+  const before = new Unreported(H, 'v1', 'hash1')
+  before.accrue('s', 'opus', 'hash1', cost(0, 0), cost(0.3, 0.1))
   before.save(file)
-  const after = new Unreported(H)
+  const after = new Unreported(H, 'v2', 'hash2')
   after.load(file)
   assert.ok(!existsSync(file), 'read once: a crash after startup leaves nothing to report twice')
-  assert.deepEqual(after.report('s', 'opus'), { [`${H}-list-cost-usd`]: '0.10000000', [`${H}-list-savings-estimated-usd`]: '0.20000000' })
-  new Unreported(H).save(file)
+  assert.deepEqual(after.report('s'), report('hash1', '0.10000000', '0.20000000'), 'the version and policy it was sent with')
+  new Unreported(H, 'v1', 'hash1').save(file)
   assert.ok(!existsSync(file), 'nothing unreported, no file')
 })
 
 // Two proxies on one state folder: what the second saves is added to what the
 // first did, not written over it.
-test('two proxies saving to one file sum what each had unreported', () => {
+test('two proxies saving to one file keep what each had unreported', () => {
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'gateway-')), 'unreported.json')
-  const a = new Unreported(H)
-  const b = new Unreported(H)
-  a.accrue('s', 'opus', cost(0, 0), cost(0.3, 0.1))
-  b.accrue('s', 'opus', cost(0, 0), cost(0.6, 0.2))
-  b.accrue('t', 'opus', cost(0, 0), cost(0.05, 0.05))
+  const a = new Unreported(H, 'v1', 'hash1')
+  const b = new Unreported(H, 'v1', 'hash1')
+  a.accrue('s', 'opus', 'hash1', cost(0, 0), cost(0.3, 0.1))
+  b.accrue('s', 'opus', 'hash1', cost(0, 0), cost(0.6, 0.2))
+  b.accrue('t', 'opus', 'hash1', cost(0, 0), cost(0.05, 0.05))
   a.save(file)
   b.save(file)
-  const next = new Unreported(H)
+  const next = new Unreported(H, 'v1', 'hash1')
   next.load(file)
-  assert.deepEqual(next.report('s', 'opus'), { [`${H}-list-cost-usd`]: '0.30000000', [`${H}-list-savings-estimated-usd`]: '0.60000000' })
-  assert.equal(next.report('t', 'opus')[`${H}-list-cost-usd`], '0.05000000')
+  assert.deepEqual(next.report('s'), report('hash1', '0.10000000', '0.20000000'))
+  assert.deepEqual(next.report('s'), report('hash1', '0.20000000', '0.40000000'))
+  assert.equal(next.report('t')[`${H}-list-cost-usd`], '0.05000000')
+})
+
+// BACKCOMPAT(2026-12-02): tests saved()'s shim (gateway.ts). Remove with it.
+test("a file from before reports read each session and model's sum as one report of the session", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), 'gateway-')), 'unreported.json')
+  writeFileSync(file, JSON.stringify([['s\u0000opus', { cost: 0.1, savings: 0.2 }], ['s\u0000haiku', { cost: 0.01, savings: 0 }]]))
+  const u = new Unreported(H, 'v1', 'hash1')
+  u.load(file)
+  const old = (model: string, cost: string, savings: string) => ({ [`${H}-version-hash`]: 'unknown', [`${H}-policy-hash`]: 'unknown', [`${H}-model`]: model, [`${H}-list-cost-usd`]: cost, [`${H}-list-savings-estimated-usd`]: savings })
+  assert.deepEqual(u.report('s'), old('opus', '0.10000000', '0.20000000'))
+  assert.deepEqual(u.report('s'), old('haiku', '0.01000000', '0.00000000'))
+  assert.deepEqual(u.report('s'), {})
 })
 
 test('a file cut short is read as nothing, and deleted', () => {
   const file = path.join(mkdtempSync(path.join(tmpdir(), 'gateway-')), 'unreported.json')
   writeFileSync(file, '[["s\\u0000opus",{"cost":')
-  const u = new Unreported(H)
+  const u = new Unreported(H, 'v1', 'hash1')
   u.load(file)
-  assert.deepEqual(u.report('s', 'opus'), {})
+  assert.deepEqual(u.report('s'), {})
   assert.ok(!existsSync(file))
 })
 
@@ -94,8 +119,8 @@ test('a prefix must make valid header names', () => {
   for (const p of ['x shaver', 'x:shaver', 'x-shaver\n', 'é']) assert.ok(!validPrefix(p), p)
 })
 
-// The senders that send a request again after a refusal put the reported
-// amounts on their first send only, so a gateway counts them once.
+// The senders that send a request again after a refusal ask for each send's
+// headers, so each carries a report of its own.
 async function refusingOnce(): Promise<{ url: string; got: IncomingHttpHeaders[]; close: () => void }> {
   const got: IncomingHttpHeaders[] = []
   const server = createServer((req, res) => {
@@ -114,32 +139,34 @@ async function refusingOnce(): Promise<{ url: string; got: IncomingHttpHeaders[]
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, got, close: () => server.close() }
 }
 
-const once = { [`${H}-list-cost-usd`]: '0.10000000' }
+// Headers numbering each send.
+const counter = () => {
+  let n = 0
+  return () => ({ [`${H}-n`]: String(++n) })
+}
 
-test("fetchMarked's resend without breakpoints doesn't report again", async () => {
+test("fetchMarked's resend without breakpoints gets headers of its own", async () => {
   const up = await refusingOnce()
   try {
     const body = JSON.stringify({ model: 'gpt-test', input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'a', prompt_cache_breakpoint: {} }] }] })
-    const r = await fetchMarked(up.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body }, once)
+    const r = await fetchMarked(up.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body }, counter())
     assert.equal(r.status, 200)
     assert.equal(up.got.length, 2)
-    assert.equal(up.got[0][`${H}-list-cost-usd`], '0.10000000')
-    assert.equal(up.got[1][`${H}-list-cost-usd`], undefined)
+    assert.deepEqual(up.got.map((g) => g[`${H}-n`]), ['1', '2'])
   } finally {
     up.close()
   }
 })
 
-test("fetchBound's resend without drop_block doesn't report again", async () => {
+test("fetchBound's resend without drop_block gets headers of its own", async () => {
   const up = await refusingOnce()
   try {
     const thought = { role: 'assistant', content: [{ type: 'thinking', thinking: 't', signature: 's' }, { type: 'text', text: 'x' }] }
     const body = JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'a' }, thought, { role: 'user', content: 'b' }] })
-    const r = await fetchBound(up.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body }, true, once)
+    const r = await fetchBound(up.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body }, true, counter())
     assert.equal(r.status, 200)
     assert.equal(up.got.length, 2)
-    assert.equal(up.got[0][`${H}-list-cost-usd`], '0.10000000')
-    assert.equal(up.got[1][`${H}-list-cost-usd`], undefined)
+    assert.deepEqual(up.got.map((g) => g[`${H}-n`]), ['1', '2'])
   } finally {
     up.close()
   }

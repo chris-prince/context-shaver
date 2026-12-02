@@ -1446,38 +1446,54 @@ those fields.
 
 ## Gateway headers
 
-With `SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX` set, every request goes on with
-headers named `<prefix>-<name>` (`src/gateway.ts`; a prefix of `x-shaver`
-gives `x-shaver-version-hash`), for an LLM gateway that logs a request's
-headers to count the proxy's cost by. Unset, none are sent. A prefix that
-can't start a header name stops the proxy at startup, and the startup line
-says when the headers are on. Requests the proxy makes itself, summary forks
-and `shaver` commands' forks, carry the hashes too.
+With `SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX` set, requests go on with headers
+named `<prefix>-<name>` (`src/gateway.ts`; a prefix of `x-shaver` gives
+`x-shaver-version-hash`), for an LLM gateway that logs a request's headers to
+count the proxy's cost by. Unset, none are sent. A prefix that can't start a
+header name stops the proxy at startup, and the startup line says when the
+headers are on.
+
+The headers are a report of one upstream response, and go on a later
+request. An answer's cost is known only once it's complete, after its own
+request has gone, so each response's report waits for its session's next
+upstream send, from whichever of the session's conversations (its main one,
+subagents and side requests: the session ID their keys start with), and
+each send carries the oldest waiting. Every
+header in a row describes the same response, so a gateway that drops rows by
+their policy drops only those responses' amounts, never another's. A
+report:
 
 - `version-hash`: the proxy's code, as the startup line gives it (8 characters
   of the commit, `+uncommitted` when `src/` was changed).
-- `policy-hash`: the policy as parsed, keys sorted, without the skill and tool
-  lists `shaver optimize` writes (they're each user's own, so would make every
-  hash a user's). `passthrough` in passthrough mode, `none` with no policy.
-- `list-cost-usd`: what responses cost at the proxy's list prices, from the
-  usage the API gave, plus the summary forks the proxy sent.
+- `model`: the model the response's request named, so a row reads without
+  joining it to the request it rides on, whose model may differ.
+- `policy-hash`: the state the response's request was sent in: the policy as
+  parsed, keys sorted, without the skill and tool lists `shaver optimize`
+  writes (they're each user's own, so would make every hash a user's); `none`
+  with no policy; or `frozen` for a request the policy didn't shave: sent as
+  the last shape that worked, its conversation's shaving frozen after a
+  refusal, or sent as it came after a refusal. So a gateway can count how
+  often and how long shaving is off.
+- `list-cost-usd`: what the response cost at the proxy's list prices, from
+  the usage the API gave; or what a summary fork the proxy sent cost.
 - `list-savings-estimated-usd`: the cost model's estimate of what the proxy
-  saved on them, at list prices, less those forks; negative when trimming
-  cost more than it saved. `list-cost-usd` plus this is the estimated cost
-  without the proxy. As an estimate of what a request never sent would have
-  cost, it carries all of the model's error; the measured check is a
-  passthrough session's cost.
+  saved on it, at list prices, or a fork's cost taken out; negative when
+  trimming cost more than it saved. `list-cost-usd` plus this is the
+  estimated cost without the proxy. As an estimate of what a request never
+  sent would have cost, it carries all of the model's error; the measured
+  check is a passthrough session's cost.
 
-The two costs are of responses already answered, so a request carries what
-its session's earlier requests with the same model added since the last that
-carried any, from whichever of the session's conversations (its main one,
-subagents and side requests: the session ID their keys start with), and only
-on its first upstream send: not on a resend after a refusal, the proxy's own
-or a sender's (`fetchBound`, `fetchMarked`), which would count them twice.
-Summed over rows, they are each session's, but for the session's last
-answers, which no request carries: a small part of a long session's cost, but
-most of a short one's. Per row, they belong to the session and model, not to
-the request. Passthrough, which prices nothing, sends the hashes but no cost.
+Every upstream send carries one report, resends after a refusal too, the
+proxy's own and a sender's (`fetchBound`, `fetchMarked`), and every response
+gets one: a refusal or error, unbilled, gets a report with no amounts, as
+does an answer whose model has no price. A summary fork's report is in the
+policy's state. So a gateway counts responses by state from the rows that
+carry a report. Summed over rows, the amounts are each session's, but for its
+last answers, which no request carries: a small part of a long session's
+cost, but most of a short one's. Requests with no session (no messages),
+`shaver` commands' forks and summary forks carry no report, and only forks
+get one. Passthrough, which prices nothing, sends its version and
+`passthrough` on each request.
 
 What's not yet reported is kept in memory, and across restarts in
 `state/unreported.json`: written at exit, which run-proxy's stop and drain

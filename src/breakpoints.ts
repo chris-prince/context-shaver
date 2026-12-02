@@ -26,10 +26,10 @@ export const marking = (model: string) => on && !refused.has(model)
 // words, sends it again with every breakpoint taken out, which leaves the
 // prompt as it was: if that's accepted, the field was what was refused, and
 // the model isn't marked again; if not, the first 400 is answered, for the
-// freeze (server.ts, Frozen) to deal with as any other. Headers in `once`
-// (gateway.ts, report) go on the first send only.
-export async function fetchMarked(url: string, init: { method?: string; headers: Record<string, string>; body?: Buffer | string; signal?: AbortSignal }, once: Record<string, string> = {}): Promise<Response> {
-  const r = await fetch(url, { ...init, headers: { ...init.headers, ...once } })
+// freeze (server.ts, Frozen) to deal with as any other. `next` gives each
+// upstream send's own headers (gateway.ts, report).
+export async function fetchMarked(url: string, init: { method?: string; headers: Record<string, string>; body?: Buffer | string; signal?: AbortSignal }, next: () => Record<string, string> = () => ({})): Promise<Response> {
+  const r = await fetch(url, { ...init, headers: { ...init.headers, ...next() } })
   if (!on || r.status !== 400 || init.body === undefined || !String(init.body).includes('"prompt_cache_breakpoint"')) return r
   let b: { model?: unknown }
   try {
@@ -37,7 +37,7 @@ export async function fetchMarked(url: string, init: { method?: string; headers:
   } catch {
     return r
   }
-  const again = await fetch(url, { ...init, body: JSON.stringify(b, (k, v) => (k === 'prompt_cache_breakpoint' ? undefined : v)) })
+  const again = await fetch(url, { ...init, headers: { ...init.headers, ...next() }, body: JSON.stringify(b, (k, v) => (k === 'prompt_cache_breakpoint' ? undefined : v)) })
   if (again.status === 400) {
     await again.body?.cancel()
     return r

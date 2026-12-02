@@ -1,9 +1,9 @@
-// The gateway headers, end to end (gateway.ts): asked for, a request goes on
-// with the proxy's version and policy hash, and carries what its session's
-// earlier requests with its model cost, from whichever conversation, once; a
-// request sent again after a refusal doesn't carry it again, nor one in
-// another session; passthrough gets the hashes but no cost; and unasked,
-// nothing is sent.
+// The gateway headers, end to end (gateway.ts): asked for, each response's
+// report (the proxy's version, its model, the policy its request went with,
+// and what it cost and saved) goes on its session's next send, from
+// whichever conversation, once; a request sent again after a refusal carries
+// the refusal's, with no amounts; another session carries none of it;
+// passthrough gets the hashes but no cost; and unasked, nothing is sent.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -109,35 +109,44 @@ async function withProxy(mode: string, prefix: string | undefined, run: (send: S
 const SESSION = { 'x-claude-code-session-id': '00000000-0000-4000-8000-000000000001' }
 const OTHER = { 'x-claude-code-session-id': '00000000-0000-4000-8000-000000000002' }
 
-test('a session carries its earlier cost on its next request with the model, once', async () => {
+test("a session's next send carries each response's report, once, naming its model", async () => {
   await withProxy('', H, async (send, got, policy) => {
     await send('first', SESSION)
     const [first] = sentWith(got, 'first')
-    assert.equal(first.headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
-    assert.match(String(first.headers[`${H}-version-hash`]), /^[0-9a-f]{8}|unknown/)
-    assert.equal(costOf(first), undefined, 'nothing is owed before an answer')
+    assert.ok(!Object.keys(first.headers).some((k) => k.startsWith(H)), 'nothing to report before an answer')
 
     // Another conversation in the session (its own first message) carries the
-    // first's cost, at the list price of the usage the API gave.
+    // first's report: its version and policy, and its cost at the list price
+    // of the usage the API gave.
     await send('second', SESSION, undefined, 'another start')
     const [second] = sentWith(got, 'second')
+    assert.equal(second.headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
+    assert.match(String(second.headers[`${H}-version-hash`]), /^[0-9a-f]{8}|unknown/)
+    assert.equal(second.headers[`${H}-model`], 'claude-opus-5-5')
     assert.equal(costOf(second), listPrice('claude-opus-5-5'))
     assert.match(String(second.headers[`${H}-list-savings-estimated-usd`]), /^-?\d+\.\d{8}$/)
 
-    // Another session doesn't carry it, and another model's requests wait for
-    // one of their own.
+    // Another session doesn't carry it. Another model's request does, naming
+    // the model the report is of, and its own report goes on the next send,
+    // whatever that's model.
     await send('elsewhere', OTHER)
     assert.equal(costOf(sentWith(got, 'elsewhere')[0]), undefined)
     await send('sonnet', SESSION, 'claude-sonnet-5-5')
-    assert.equal(costOf(sentWith(got, 'sonnet')[0]), undefined)
-    await send('sonnet again', SESSION, 'claude-sonnet-5-5')
-    assert.equal(costOf(sentWith(got, 'sonnet again')[0]), listPrice('claude-sonnet-5-5'))
+    const [sonnet] = sentWith(got, 'sonnet')
+    assert.equal(sonnet.headers[`${H}-model`], 'claude-opus-5-5')
+    assert.equal(costOf(sonnet), listPrice('claude-opus-5-5'))
+    await send('opus again', SESSION)
+    const [opus] = sentWith(got, 'opus again')
+    assert.equal(opus.headers[`${H}-model`], 'claude-sonnet-5-5')
+    assert.equal(costOf(opus), listPrice('claude-sonnet-5-5'))
 
-    // A refused request sent again carries the cost on its first try only.
+    // A refused request's first try carries the answer before it; its second,
+    // the refusal's report, which has no amounts.
     await send('REFUSE once', SESSION)
     const tries = sentWith(got, 'REFUSE once')
     assert.equal(tries.length, 2)
     assert.equal(costOf(tries[0]), listPrice('claude-opus-5-5'))
+    assert.equal(tries[1].headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
     assert.equal(costOf(tries[1]), undefined)
   })
 })
@@ -164,7 +173,7 @@ test('with no prefix set, no headers are sent', async () => {
 
 // What a session has yet to report outlives the proxy: saved when it stops,
 // by run-proxy's shutdown or a signal, and carried by the next proxy's first
-// request from the session with the model.
+// request from the session.
 for (const how of ['shutdown', 'SIGTERM'] as const) {
   test(`what is unreported survives a restart by ${how}`, async () => {
     const up = await upstream()

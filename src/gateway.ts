@@ -1,24 +1,37 @@
-// What the proxy tells an LLM gateway of itself, as headers on each request it
-// sends, for a gateway that logs a request's headers to read the proxy's cost
-// by. Sent only with SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX set, each named
-// `<prefix>-<name>` (a prefix of x-shaver gives x-shaver-version-hash):
+// What the proxy tells an LLM gateway of itself, as headers on the requests
+// it sends, for a gateway that logs a request's headers to read the proxy's
+// cost by. Sent only with SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX set, each
+// named `<prefix>-<name>` (a prefix of x-shaver gives x-shaver-version-hash).
+//
+// Each upstream response gets a report, and the session's next upstream send
+// carries it, from whichever conversation, oldest first: an
+// answer's cost is known only once it's complete, after its own headers have
+// gone. So all of a row's headers describe one earlier response, never the
+// request they ride on, and a gateway dropping rows by policy-hash drops
+// only those responses' amounts. A report:
 //
 // - version-hash: the proxy's version (server.ts, version).
-// - policy-hash: the policy it runs, hashed (policyHash), or `passthrough`.
-// - list-cost-usd: what requests cost at list prices: their usage as the API
-//   gave it, at models.ts's prices, and the proxy's own summary forks.
-// - list-savings-estimated-usd: what cost.ts estimates they saved, at the
-//   same prices: the cost without the proxy, modelled, less the list cost. So
-//   the cost without it is the two summed.
+// - model: the model the response's request named, as the client named it,
+//   so a row is read without joining it to the request it rides on, whose
+//   model may differ.
+// - policy-hash: the state the response's request was sent in: the policy,
+//   hashed (policyHash), or `frozen` for a request the policy didn't shave,
+//   sent as the last shape that worked, its conversation's shaving frozen
+//   (server.ts, Freeze), or as it came after a refusal.
+// - list-cost-usd: what the response cost at list prices, its usage as the
+//   API gave it at models.ts's prices; or a summary fork's, the proxy's own.
+// - list-savings-estimated-usd: what cost.ts estimates it saved, at the same
+//   prices: the cost without the proxy, modelled, less the list cost. So the
+//   cost without it is the two summed.
 //
-// The two amounts are the session's, for one model, since they were last
-// sent: a request's own cost is known only once it's answered, after its
-// headers have gone, so it goes on the session's next request with that
-// model, from whichever conversation, on its first upstream send only. Summed,
-// a session's rows give what the proxy counted for it, but for what was
-// answered after its last request, and what a crash lost.
-// Keyed by model too, so the rows that carry the amounts are of the model
-// that spent them, for a gateway's columns to slice by.
+// A refusal or an error, resends' included, gets a report with no amounts,
+// as does an answer whose model has no price, so a gateway counts
+// responses by state from the rows that carry a report. Summed, a session's
+// rows give what the
+// proxy counted for it, but for what was answered after its last request,
+// what a crash lost, and requests with no session (no messages), which
+// carry and get nothing. Passthrough prices nothing, so each of its
+// requests carries just its own version and `passthrough`.
 
 import { createHash } from 'node:crypto'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,87 +62,111 @@ export function policyHash(p: Policy): string {
 const sorted = (v: unknown): string =>
   Array.isArray(v) ? `[${v.map(sorted).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${sorted((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v)
 
-// The headers every request gets.
+// The headers a passthrough request gets: it prices nothing, so reports
+// nothing, and its state is the same for every request.
 export const tags = (prefix: string, version: string, policy: string): Record<string, string> => ({ [`${prefix}-version-hash`]: version, [`${prefix}-policy-hash`]: policy })
 
 // Dollars, as gateways log them: fixed digits, which stay plain decimals
 // however small, to well under a token's price.
 const usd = (v: number) => v.toFixed(8)
 
-type Amounts = { cost: number; savings: number }
+// One upstream response's report: the proxy's version and the state its
+// request was sent in, and for an answer the API priced, what it cost and
+// saved.
+type Report = { version: string; model: string; policy: string; cost?: number; savings?: number }
 
-// The cost each session and model has yet to report. Kept in memory, and
-// across restarts in one file: saved at exit (save), added to what another
-// proxy on the same folder saved there, and read at startup (load), which
-// deletes it, so a proxy that then crashes leaves nothing to report twice.
+// The reports each session has yet to send, oldest first. Kept in
+// memory, and across restarts in one file: saved at exit (save), added to
+// what another proxy on the same folder saved there, and read at startup
+// (load), which deletes it, so a proxy that then crashes leaves nothing to
+// report twice.
 export class Unreported {
-  private unreported = new Map<string, Amounts>()
+  private waiting = new Map<string, Report[]>()
   private prefix: string
-  constructor(prefix: string) {
+  private version: string
+  private policy: string
+  constructor(prefix: string, version: string, policy: string) {
     this.prefix = prefix
+    this.version = version
+    this.policy = policy
   }
 
-  // What a conversation's cost became, once a request of its was answered,
-  // added to its session's. A cost turned undefined (a model with no price,
-  // cost.ts) adds nothing, then or later.
-  accrue(session: string | undefined, model: string, was: Cost | undefined, now: Cost | undefined): void {
-    if (!was || !now) return
-    this.add(session, model, now.actual - was.actual, now.without - now.actual - (was.without - was.actual))
+  // An answer's report, once it's complete or cut off: sent in state
+  // `policy`, its conversation's cost went from `was` to `now`. A cost
+  // undefined (a model with no price, cost.ts) gives a report with no
+  // amounts.
+  accrue(session: string | undefined, model: string, policy: string, was: Cost | undefined, now: Cost | undefined): void {
+    const amounts = was && now ? { cost: now.actual - was.actual, savings: now.without - now.actual - (was.without - was.actual) } : {}
+    this.push(session, { version: this.version, model, policy, ...amounts })
   }
 
-  // A summary fork's spend: a cost the proxy alone made, so it's taken out of
-  // the saving.
+  // A refusal's or error's report: unbilled, so no amounts.
+  refused(session: string | undefined, model: string, policy: string): void {
+    this.push(session, { version: this.version, model, policy })
+  }
+
+  // A summary fork's report: a cost the proxy alone made, under its policy,
+  // so taken out of the saving.
   accrueFork(session: string | undefined, model: string, dollars: number): void {
-    this.add(session, model, dollars, -dollars)
+    this.push(session, { version: this.version, model, policy: this.policy, cost: dollars, savings: -dollars })
   }
 
-  // The amounts a request carries, taken from what its session and model have
-  // yet to report, or none when that's nothing.
-  report(session: string | undefined, model: string): Record<string, string> {
-    const k = session && `${session}\0${model}`
-    const o = k ? this.unreported.get(k) : undefined
+  // The headers an upstream send carries: its session's oldest report,
+  // taken, or none when there's none.
+  report(session: string | undefined): Record<string, string> {
+    const o = session ? this.waiting.get(session)?.shift() : undefined
     if (!o) return {}
-    this.unreported.delete(k as string)
-    return { [`${this.prefix}-list-cost-usd`]: usd(o.cost), [`${this.prefix}-list-savings-estimated-usd`]: usd(o.savings) }
+    return {
+      ...tags(this.prefix, o.version, o.policy),
+      [`${this.prefix}-model`]: o.model,
+      ...(o.cost !== undefined && { [`${this.prefix}-list-cost-usd`]: usd(o.cost) }),
+      ...(o.savings !== undefined && { [`${this.prefix}-list-savings-estimated-usd`]: usd(o.savings) }),
+    }
   }
 
   load(file: string): void {
-    for (const [k, o] of saved(file)) this.addKey(k, o.cost, o.savings)
+    for (const [k, list] of saved(file)) this.waiting.set(k, [...(this.waiting.get(k) ?? []), ...list])
     rmSync(file, { force: true })
   }
 
   save(file: string): void {
     const all = new Map(saved(file))
-    for (const [k, o] of this.unreported) {
-      const a = all.get(k) ?? { cost: 0, savings: 0 }
-      all.set(k, { cost: a.cost + o.cost, savings: a.savings + o.savings })
-    }
+    for (const [k, list] of this.waiting) if (list.length) all.set(k, [...(all.get(k) ?? []), ...list])
     if (all.size) writeFileSync(file, JSON.stringify([...all]))
   }
 
-  private add(session: string | undefined, model: string, cost: number, savings: number): void {
-    if (session && (cost || savings)) this.addKey(`${session}\0${model}`, cost, savings)
-  }
-
-  private addKey(k: string, cost: number, savings: number): void {
-    const o = this.unreported.get(k) ?? { cost: 0, savings: 0 }
-    this.unreported.set(k, { cost: o.cost + cost, savings: o.savings + savings })
+  private push(session: string | undefined, o: Report): void {
+    if (!session) return
+    this.waiting.set(session, [...(this.waiting.get(session) ?? []), o])
   }
 }
 
 // What a file saved, or nothing: none saved, or one a crash cut short, which
 // is said.
-function saved(file: string): [string, Amounts][] {
+function saved(file: string): [string, Report[]][] {
   let text: string
   try {
     text = readFileSync(file, 'utf8')
   } catch {
     return []
   }
+  let list: [string, Report[] | { cost: number; savings: number }][]
   try {
-    return JSON.parse(text)
+    list = JSON.parse(text)
   } catch {
     console.error(`shaver: ${file} could not be read, so its unreported costs are lost`)
     return []
   }
+  // BACKCOMPAT(2026-12-02)
+  //   Before: the file held one sum of cost and savings for each session and
+  //   model, keyed `<session>\0<model>`, with no version or policy.
+  //   Shim: each sum is read as one report of its session, its model from
+  //   the key, its version and policy `unknown`.
+  //   Remove when: upgrading from before 2026-12-02 is no longer supported.
+  //   The file is read and deleted at a proxy's first startup.
+  return list.map(([k, v]) => {
+    if (Array.isArray(v)) return [k, v]
+    const [session, model = 'unknown'] = k.split('\0')
+    return [session, [{ version: 'unknown', model, policy: 'unknown', ...v }]]
+  })
 }

@@ -19,19 +19,24 @@ const ROOT = path.join(import.meta.dirname, '..')
 const result = (name: string, k: number) => name + ' ' + 'x'.repeat(k * 4000)
 const A = result('REFUSE', 140)
 
-type Up = { url: string; bodies: string[]; refuse: { on: boolean }; close(): void }
+// `policies`: the policy header of the report each request carried, with the
+// headers on (gateway.ts), `+` after it when the report has amounts.
+type Up = { url: string; bodies: string[]; policies: (string | undefined)[]; refuse: { on: boolean }; close(): void }
 // The upstream's refusal of a request body, if it refuses it: by default, one
 // holding call c without a's result as sent.
 type Refusal = (raw: string) => string | undefined
 const withoutA: Refusal = (raw) => (raw.includes('"id":"c"') && !raw.includes(A) ? 'refused for the test' : undefined)
 async function upstream(refusal: Refusal = withoutA): Promise<Up> {
   const bodies: string[] = []
+  const policies: (string | undefined)[] = []
   const refuse = { on: true }
   const server = createServer((req, res) => {
     let raw = ''
     req.on('data', (c) => (raw += c))
     req.on('end', () => {
       bodies.push(raw)
+      const policy = req.headers['x-test-policy-hash'] as string | undefined
+      policies.push(policy && policy + (req.headers['x-test-list-cost-usd'] ? '+' : ''))
       const why = refuse.on ? refusal(raw) : undefined
       if (why) {
         res.writeHead(400, { 'content-type': 'application/json' })
@@ -51,7 +56,7 @@ async function upstream(refusal: Refusal = withoutA): Promise<Up> {
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   const { port } = server.address() as { port: number }
-  return { url: `http://127.0.0.1:${port}`, bodies, refuse, close: () => server.close() }
+  return { url: `http://127.0.0.1:${port}`, bodies, policies, refuse, close: () => server.close() }
 }
 
 // `log` is what the proxy has written to stderr, proxy.log's lines.
@@ -127,7 +132,7 @@ const attempts = (f: any) => f.attempts.map((a: any) => `${a.sent} ${a.status}`)
 
 test('a refused shave freezes, sends the last shape, warns, and retries once worth it', async () => {
   const up = await upstream()
-  const p = await proxy(up.url)
+  const p = await proxy(up.url, undefined, { SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX: 'x-test' })
   try {
     const msgs: any[] = [text('user', 'do it'), ...tool('a', A)]
     // 1 and 2: 140K, then 145K, tokens; a's result can't go yet.
@@ -166,6 +171,13 @@ test('a refused shave freezes, sends the last shape, warns, and retries once wor
     assert.equal(f.unfrozen, 'retry-worked')
     assert.doesNotMatch(fifth.said, /shaving is paused/)
     assert.ok(!up.bodies.at(-1)!.includes(A), 'shaved')
+    // Each send carries the report of the response before it, in the state
+    // that response's request went: 1 nothing; 2 and 3 shaved the answers to
+    // 1 and 2; 3's last shape the shaved 3's refusal, with no amounts; 4 the
+    // frozen 3's answer; 5 the frozen 4's.
+    const hash = up.policies[1]!.slice(0, -1)
+    assert.match(hash, /^[0-9a-f]{12}$/)
+    assert.deepEqual(up.policies, [undefined, `${hash}+`, `${hash}+`, hash, 'frozen+', 'frozen+'])
   } finally {
     p.child.kill()
     up.close()
@@ -179,7 +191,7 @@ test('a refused shave freezes, sends the last shape, warns, and retries once wor
 test("a refusal the last shape gets too freezes nothing, and the log says so", async () => {
   const display: Refusal = (raw) => (JSON.parse(raw).thinking?.display === 'updates' ? "thinking.adaptive.display: Input should be 'summarized', 'omitted'" : undefined)
   const up = await upstream(display)
-  const p = await proxy(up.url)
+  const p = await proxy(up.url, undefined, { SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX: 'x-test' })
   try {
     const msgs: any[] = [text('user', 'do it'), ...tool('a', A)]
     await send(p, msgs)
@@ -199,6 +211,14 @@ test("a refusal the last shape gets too freezes nothing, and the log says so", a
     assert.equal(lastFreeze(p.dir), undefined, 'sent once, nothing frozen')
     assert.ok(!up.bodies.at(-1)!.includes(A), 'shaved')
     assert.doesNotMatch(again.said, /shaving is paused/)
+    // Each send carries the report of the response before it: 3 shaved the
+    // answer to 2; the last shape the shaved 3's refusal; the request as it
+    // came the last shape's, `frozen`; and the request asked again the
+    // refusal of that, sent as it came, `frozen` too. Refusals have no
+    // amounts.
+    const hash = up.policies[1]!.slice(0, -1)
+    assert.match(hash, /^[0-9a-f]{12}$/)
+    assert.deepEqual(up.policies.slice(count), [`${hash}+`, hash, 'frozen', 'frozen'])
   } finally {
     p.child.kill()
     up.close()
