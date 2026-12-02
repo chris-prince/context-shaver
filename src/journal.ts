@@ -35,6 +35,7 @@ import path from 'node:path'
 import type { Usage } from './cost.ts'
 import { withWrites } from './responses.ts'
 import type { Stats } from './stats.ts'
+import type { Entry } from './models.ts'
 import { callIdsOf } from './items.ts'
 import { messagesOf, objectsOf } from './log.ts'
 
@@ -62,9 +63,11 @@ export type Delta = {
 // why is set when the answer gave no usage, as on a bare line.
 // A summary fork, or the request `shaver optimize` makes for skill lines.
 export type ForkKind = 'summary' | 'optimize'
-export type ForkLine = { time: string; kind: ForkKind; model: string; provider?: string; usage?: Usage; why?: Why }
+// `modelEntry` is the model entry it was priced on (models.ts, resolve); none
+// before 2026-12-01.
+export type ForkLine = { time: string; kind: ForkKind; model: string; provider?: string; modelEntry?: Entry; usage?: Usage; why?: Why }
 export type Why = 'side' | 'unread' | 'untrimmed' | 'cut off' | 'no usage' | 'resent' | 'compaction'
-export type BareLine = { time: string; model: string; provider?: string; usage?: Usage; why: Why }
+export type BareLine = { time: string; model: string; provider?: string; modelEntry?: Entry; usage?: Usage; why: Why }
 
 // The request lines written since the proxy started (server.ts checks one is
 // written for every answered request).

@@ -58,7 +58,7 @@ import { blocks, clockOf, heldTo, type ApiMsg, type Block, type Clock } from '..
 import { ccVersion, folded, keptTokens, type Keep } from '../src/compact-keep.ts'
 import { harnessOf, NO_CONVENTIONS, type Harness } from '../src/harness.ts'
 import { history } from '../src/journal.ts'
-import { modelOf, PROMPTS_KEPT, SINCE, type Model } from '../src/models.ts'
+import { modelFor, PROMPTS_KEPT, SINCE, type Model } from '../src/models.ts'
 import { forcedTrimOf, loadPolicy, policyNow, textRules, type PartRules, type Policy } from '../src/policy.ts'
 import { isCompaction, isSideRequest, keyOf, promptTokens, type Stats, withoutSideRequest } from '../src/stats.ts'
 import { mergedOf, promptHash, promptsOf, summarized, validChain, type Summary } from '../src/summary.ts'
@@ -252,7 +252,7 @@ function rebuild(dir: string): Conv {
   // Each policy logged, as the proxy loaded it (log.ts, writePolicy).
   const policies = new Map<string, Rules>()
   const policyOf = (h?: string) => (h === undefined ? undefined : policies.get(h) ?? policies.set(h, rulesOf(policyNow(JSON.parse(readFileSync(path.join(objects, h + '.json'), 'utf8'))))).get(h))
-  const reqs = all.map((e, n): Req => ({ time: e.time, model: ((ttl) => ({ ...modelOf(e.model, e.provider), ...(ttl && { ttl }) }))(ttlOf(e, n)), auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
+  const reqs = all.map((e, n): Req => ({ time: e.time, model: ((ttl) => ({ ...modelFor({ model: e.model, provider: e.provider, modelEntry: e.modelEntry && JSON.parse(readFileSync(path.join(objects, e.modelEntry + '.json'), 'utf8')) }), ...(ttl && { ttl }) }))(ttlOf(e, n)), auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
     ...(typeof e.inputTokens === 'number' && { inputTokens: e.inputTokens }), ratio: typeof e.inputTokens === 'number' && sentChars[n] ? e.inputTokens / sentChars[n] : convRatio, base: bytes(e.system) + bytes(e.tools), at: atOf(e.time), forced: forced.has(e.time), estimate: estimateOf(e.time),
     ...(h?.name === 'claude' && { version: ccVersion((e.system ?? []).map((b: { hash: string }) => load(b.hash))) }), ...(typeof e.outputTokens === 'number' && { output: e.outputTokens }), ...(e.policy !== undefined && { policy: policyOf(e.policy) }),
     // Whether the harness's logged headers say it's a side request, as the

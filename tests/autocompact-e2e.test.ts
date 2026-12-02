@@ -88,7 +88,7 @@ async function run(ft: { proximity: number; saves?: number } | undefined, compac
     writeFileSync(path.join(alt, 'settings.json'), JSON.stringify({ autoCompactWindow: 210_000 }))
     base = `/harness/claude/launch-vals/${save(dir, { CLAUDE_CONFIG_DIR: alt, ENABLE_TOOL_SEARCH: 'auto:10' })}`
   }
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
   let err = ''
   try {
     const url = await new Promise<string>((ok, fail) => {

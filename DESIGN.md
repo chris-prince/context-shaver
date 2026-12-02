@@ -159,6 +159,7 @@ reported as that, with no registries offered.
 | `--dir` | the repo's `proxy-data/` | Where `state/` and `logs/` go |
 | `--policy` | the repo's `policy.local.json` | The policy file to use (format documented below). If not specified, defaults to `policy.local.json` and if missing creates it from `policy.stock.json` |
 | `--log-step-events` | off | Write the log (below) |
+| `--no-price-feed` | (the feed is on) | Don't check LiteLLM's prices ([below](#the-price-feed)); a `models.remote.json` already written stays in use until it's deleted |
 | `--cache-ttl-seconds` | `3600` | The longest cache TTL; a request's breakpoints or its model can make it shorter. Lower it only to test the cold path |
 
 With `SHAVER_MODE=passthrough` set when it starts, the proxy sends every
@@ -296,7 +297,7 @@ is and when its answer is complete, and how an answer made here looks.
 
 What a request holds depends on three things apart. The protocol decides how
 it is read and written. The model and its provider decide what the cache does
-and what it costs (`src/models.ts`). The harness, the client sending it,
+and what it costs ([Models and prices](#models-and-prices)). The harness, the client sending it,
 decides what the conversation is made of (`src/harness.ts`): its tools'
 names and the inputs that can be stubbed, which tool runs shell commands, its
 system prompt's sections, and its session's ID. OpenCode speaks all three
@@ -614,7 +615,7 @@ count. Without a rule, that step is off; `[]` makes no records.
 completed turns past the last one offered hold that many tokens of the user's
 and the assistant's text. Unlike other rules' `N tokens`, which keep the
 newest N, it makes a record of all of them, a batch at a time. The default is
-15000; a model can set its own (`summaryThreshold` in `models.ts`, 7000 for
+15000; a model can set its own (`summaryThreshold` in the [model files](#models-and-prices), 7000 for
 DeepSeek at DeepInfra).
 
 `memoir` turns on the memoir (below), and needs a `summary` rule: once the
@@ -639,7 +640,7 @@ worked out per request as the harness works it out (`autocompact.ts`): from
 the model and the harness's own settings, config files and caches on this
 machine, such as Claude Code's `autoCompactWindow`, Codex's
 `model_auto_compact_token_limit` and opencode's `compaction.buffer`; where it
-can't be said, `compaction.at` in `models.ts` stands. What moves those files
+can't be said, `compaction.at` in the [model files](#models-and-prices) stands. What moves those files
 or overrides them from the harness's environment or command line (Claude
 Code's `CLAUDE_CONFIG_DIR` and window variables; Codex's `CODEX_HOME`, `-p`
 and `-c` limits; opencode's `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `XDG_*`
@@ -673,6 +674,92 @@ than a trim; what the setting buys is no wait for the summary and no detail
 lost to it.
 
 The proxy reads the file when it starts; restart it after editing.
+
+## Models and prices
+
+What each model costs and how its cache and compaction behave come from model
+files in the repo root, highest priority first:
+
+| Layer | File | In git | Written by |
+| --- | --- | --- | --- |
+| local | `models.local.json` | ignored | you |
+| org | `models.org.json` | ignored | your company, by copying it in |
+| remote | `models.remote.json` | ignored | the proxy, from the [price feed](#the-price-feed) |
+| stock | `models.stock.json` | tracked | shaver's releases |
+
+A missing file means that layer isn't there. The files are JSON, with
+whole-line `//` comments allowed, and nest three levels, from the least
+specific: a creator (`openai`), its `families` (`gpt-sol`), and their `models`
+(`gpt-6.2-sol`). Any level may set any of a model's fields:
+
+```jsonc
+{
+  "openai": {
+    "ttl": 1800,
+    "families": {
+      "gpt-sol": {
+        "models": {
+          "gpt-6.2-sol": { "input": 2, "output": 10, "read": 0.1, "write": 2.5, "source": "OpenRouter 2026-11-24" }
+        }
+      }
+    }
+  }
+}
+```
+
+- Prices (`input`, `output`, `read`, `write`) are dollars per million tokens;
+  a price needs `input`, `output` and `read`, each 0 or more, so a free model
+  is priced at 0. `long` prices prompts over `over` tokens at `times` the
+  input price and `output` times the output price.
+- The rest: `ttl` (seconds), `lookback`, `lookbackCounts`,
+  `summaryThreshold`, `compaction`, `providers` (an entry per provider, for a
+  model served at different prices), and `source`, saying where values came
+  from.
+- A model's family is its name without its version numbers: `gpt-6.2-sol`'s
+  is `gpt-sol` and `claude-opus-5-5`'s `claude-opus`, and a model must be
+  filed under its own. A version no file lists gets its family's and
+  creator's settings, but no price. Names are matched without case, with `.`,
+  `_`, `/` and `-` alike, and by their end, so a router's name
+  (`openai/gpt-6.2-sol`) finds its model.
+
+Each layer works out a model's values on its own first, model over family over
+creator, and then the layers are taken in order, field by field, nested
+fields too. So a family value in `models.local.json` beats a model value in
+`models.org.json`. **Put only model-level values in the local and org files**,
+as the feed does in `models.remote.json`, and leave values for a whole family
+or creator to `models.stock.json`; then a broad value can't hide a precise
+one by accident.
+
+A local or org file that isn't valid stops the proxy at startup, naming the
+file and model: an unknown field, a value of the wrong kind, or a price
+without all of `input`, `output` and `read`. The proxy reads the files when it
+starts; restart it after editing.
+
+Each request records the model entry it was priced on, in its journal and
+with `--log-step-events` in its request line (`modelEntry`), so `shaver info`
+and the backtest don't reprice old requests when a file changes.
+
+### The price feed
+
+The proxy keeps `models.remote.json` up to date from
+[LiteLLM's price file](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json),
+which lists new models and price changes within days. It checks only while it
+has requests, at most once a day, in the background, so no request waits on
+it. The check is a plain GET with an ETag, sending nothing about your requests;
+the download and the time of the next check are kept in
+`proxy-data/price-feed/`.
+
+From the file it keeps OpenAI's and Anthropic's own chat models with input,
+output and cache-read prices, and their prices for prompts over 272K tokens.
+It keeps OpenAI's cache-write price but not Anthropic's, which is the
+5-minute rate and would hide the 1-hour rate's 2×. Each price that differs
+from stock's is named in `proxy-data/proxy.log`.
+
+When a check fails, the last `models.remote.json` stays in use. After no
+answer, a timeout (30s) or a 5xx, the next check comes after an hour, then
+2, 4, 8 and 16 hours, then once a day; after a 4xx, or a download with no
+usable prices, after a day. Each wait is moved by up to ±20% at random, so
+proxies that failed together don't try again together.
 
 ## What it trims
 
@@ -844,7 +931,7 @@ write is 1.25× input, so M = 11.5 at the usual read.
 Advancing pays when its extra cost on this request is at most H·S read
 characters, where S is the characters it saves every later request and H, the
 horizon, is min(20, 0.6n, s/2), given the n requests before this one and the
-s since the messages were last trimmed, for every model (`models.ts`). A trim
+s since the messages were last trimmed, for every model (`src/models.ts`). A trim
 held back is mostly made a little later, once about as much more is due, so
 its savings last only so long. In backtests of logged Claude Code, Codex and
 OpenCode sessions (`scripts/backtest-shaver.ts`) it did as well as or better
@@ -881,8 +968,8 @@ at its end, and a later one reads the newest entry within the model's
 lookback. The lookback isn't one number: probed through the same Codex, sol
 read an entry 78 input items back on 2026-11-19 and, a week later, one 20
 back but not 21; astra then read one 19 back but not 23, and terra 40 but not
-47. So the proxy counts on 20 for all of them (`models.ts`,
-`CODEX_LOOKBACK`), about the least any probe measured, and doesn't depend on
+47. So the proxy counts on 20 for all of them (`lookback` for
+`openai` in `models.stock.json`), about the least any probe measured, and doesn't depend on
 it where it can mark. Unless `SHAVER_CODEX_BREAKPOINTS=0`
 (`breakpoints.ts`), every request carries up to three explicit breakpoints in
 its messages, OpenAI's `prompt_cache_breakpoint` on an `input_text` part,
@@ -1252,7 +1339,7 @@ Scripts:
   as avoided; the figures come from five logged compactions. Codex's (v2,
   remote), at 90% of the window, keeps the user's messages, up to 64K
   tokens, and an ~800-token summary, and takes ~34 seconds (the figures in
-  `models.ts`). Where the client compacts with the proxy, which for Codex
+  `models.stock.json`). Where the client compacts with the proxy, which for Codex
   shows as a request without the last message of the one before
   (`compacted`), the shaverless prompt compacts then too, to the client's
   size if it held more, and nothing taken out is left: both are cold past

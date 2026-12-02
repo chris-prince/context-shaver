@@ -35,7 +35,7 @@
 // trim's cost. On one whose rules changed, the rest goes to the shaves whose
 // rules did, the rewriting being theirs.
 
-import { lifetimeMs, modelOf, PROMPTS_KEPT, type Compaction, type Price } from './models.ts'
+import { lifetimeMs, modelFor, PROMPTS_KEPT, type Compaction, type Entry, type Price } from './models.ts'
 import { keptTokens } from './compact-keep.ts'
 import { BASE, baseOf, promptsOf, removedByType, type Stats } from './stats.ts'
 
@@ -138,10 +138,11 @@ function dollars(p: Price, t: Tokens, short: number): number {
   return ((t.uncached * p.input + t.reads * p.read + writes) * (long?.times ?? 1) + t.output * p.output * (long?.output ?? long?.times ?? 1)) / 1e6
 }
 
-// What a request the client never saw cost, as a summary fork (summary.ts);
+// What a request the client never saw cost, as a summary fork (summary.ts),
+// at the model entry recorded with it where there is one (models.ts, modelFor);
 // nothing for a model with no price.
-export function spent(model: string, provider: string | undefined, u: Usage): number {
-  const p = modelOf(model, provider).price
+export function spent(model: string, provider: string | undefined, u: Usage, entry?: Entry): number {
+  const p = modelFor({ model, provider, modelEntry: entry }).price
   const t: Tokens = { uncached: u.input_tokens, reads: u.cache_read_input_tokens ?? 0, writes: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 }
   return p ? dollars(p, t, u.cache_creation?.ephemeral_5m_input_tokens ?? 0) + searches(u) : 0
 }
@@ -150,7 +151,7 @@ export function spent(model: string, provider: string | undefined, u: Usage): nu
 // before it, its usage, and whether the request after it is the client's
 // compaction; none once a request's model has no price.
 export function add(c: Cost | undefined, prev: Stats | undefined, s: Stats, u: Usage, ttlMs: number, compactsNext = false): Cost | undefined {
-  let m = modelOf(s.model, s.provider)
+  let m = modelFor(s)
   const p = m.price
   if (!c || !p) return undefined
   // The TTL the proxy's cache model used for the request (server.ts, prepare).
@@ -249,17 +250,17 @@ export function cost(lines: Iterable<{ stats: Stats; usage?: Usage; resent?: tru
 // came, it cost what it would have without the proxy. None once a request's
 // model has no price, as with add.
 export function addResent(c: Cost | undefined, s: Stats, u: Usage): Cost | undefined {
-  if (!c || !modelOf(s.model, s.provider).price) return undefined
-  const v = spent(s.model, s.provider, u)
+  if (!c || !modelFor(s).price) return undefined
+  const v = spent(s.model, s.provider, u, s.modelEntry)
   return { ...c, without: c.without + v, actual: c.actual + v }
 }
 
 // The cost so far with a bare line's request added (journal.ts): sent as it
 // came or cut off, it's counted as costing what it would have without the
 // proxy, at its own model, as a summary fork is; nothing for one with no price.
-export function addBare(c: Cost | undefined, b: { model: string; provider?: string; usage?: Usage }): Cost | undefined {
+export function addBare(c: Cost | undefined, b: { model: string; provider?: string; usage?: Usage; modelEntry?: Entry }): Cost | undefined {
   if (!c || !b.usage) return c
-  const v = spent(b.model, b.provider, b.usage)
+  const v = spent(b.model, b.provider, b.usage, b.modelEntry)
   return { ...c, without: c.without + v, actual: c.actual + v }
 }
 

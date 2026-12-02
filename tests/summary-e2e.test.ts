@@ -78,7 +78,7 @@ test('each summary fork logs how it went, and each request why it sent none', as
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify(POLICY))
   // Port 0: the proxy takes a free port as it binds, and names it.
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
   let err = ''
   try {
     const url = await new Promise<string>((ok, fail) => {

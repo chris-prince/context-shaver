@@ -31,7 +31,7 @@ test('a drain lets the reply streaming finish, turns new requests away to retry,
   const policy = path.join(dir, 'policy.json')
   copyFileSync(path.join(ROOT, 'policy.stock.json'), policy)
   const upstream = `http://127.0.0.1:${(up.address() as { port: number }).port}`
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_MODE: 'passthrough' } })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--no-price-feed', '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_MODE: 'passthrough' } })
   t.after(() => child.kill())
   let exited = false
   const exit = new Promise<number | null>((ok) => child.on('exit', (code) => ((exited = true), ok(code))))
@@ -83,7 +83,7 @@ test('a request whose client left while draining is journaled before the proxy e
     skill_shaver_rules: [],
   }))
   const upstream = `http://127.0.0.1:${(up.address() as { port: number }).port}`
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
   t.after(() => child.kill())
   const exit = new Promise<number | null>((ok) => child.on('exit', ok))
   let err = ''
@@ -142,7 +142,7 @@ test('a drain starts no summary fork, and says so in the request line', async (t
     skill_shaver_rules: [],
   }))
   const upstream = `http://127.0.0.1:${(up.address() as { port: number }).port}`
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', upstream, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
   t.after(() => child.kill())
   const exit = new Promise<number | null>((ok) => child.on('exit', ok))
   let err = ''

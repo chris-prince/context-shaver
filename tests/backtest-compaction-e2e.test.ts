@@ -80,7 +80,7 @@ test('the horizon backtest compacts each horizon past the limit, and not with --
   const up = await upstream()
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify(POLICY, null, 2) + '\n')
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
   try {
     let err = ''
     const url = await new Promise<string>((ok, fail) => {

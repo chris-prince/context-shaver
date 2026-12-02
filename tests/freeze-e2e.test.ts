@@ -76,7 +76,7 @@ async function proxy(up: string, dir = mkdtempSync(path.join(tmpdir(), 'freeze-e
   const env: Record<string, string | undefined> = { ...process.env, HOME: home, SHAVER_BUG_REPORT_URL: 'https://example.test/bugs', ...more }
   delete env.CLAUDE_CONFIG_DIR
   if (!('SHAVER_DROP_UNBOUND_THINKING' in more)) delete env.SHAVER_DROP_UNBOUND_THINKING
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
   const url = await new Promise<string>((ok, fail) => {
     let err = ''
     child.stderr!.on('data', (c) => {

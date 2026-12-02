@@ -4,3 +4,6 @@ local/
 /policy.local.json
 /policy.local.json.old
 .DS_Store
+/models.local.json
+/models.org.json
+/models.remote.json

@@ -43,7 +43,8 @@ import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } fr
 import { forcedTrimOf, loadPolicy, parsePolicy, renameOldPolicy, seedPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
-import { lifetimeMs, modelOf } from './models.ts'
+import { lifetimeMs, modelOf, recorded } from './models.ts'
+import { feed } from './feed.ts'
 import { infoText, journaled, journalIn, othersOf, summariesFrom, summariesIn, type Outcome, type Summaries } from './info.ts'
 import { anchored, apply, counting, entriesOf, freedSystem, decide, liveEnd, markedSystem, markedTtl, positionsOf, prefixesOf, reachOf, readThrough, seedOf, wholeSeedOf, fullyTrimmed, trimmedInTurn, settledEnd, TEXT_TOKENS, JOINED, transitions, trimmedEnd, unboundIn, type Decision, type Thinking } from './trim.ts'
 import { arcsPastEnd, chainBreak, coveredBy, summaryForkOf, instructions, mergedOf, nothingComplete, recordOf, rejectionOf, salvagedOf, startsOf, summarized, turnsOf, validChain, type ForkSkip, type SummaryFork, type Summary, type Turn } from './summary.ts'
@@ -65,6 +66,9 @@ const { values: a } = parseArgs({
     policy: { type: 'string', default: repoPolicy },
     'log-step-events': { type: 'boolean', default: false },
     'cache-ttl-seconds': { type: 'string', default: '3600' },
+    // --no-price-feed stops checking LiteLLM's prices; a models.remote.json
+    // already written stays in use until it's deleted.
+    'price-feed': { type: 'boolean', default: true },
   },
 })
 
@@ -93,6 +97,7 @@ const conversationRules = policy.conversation_shaver_rules ?? {}
 const { summary: summaryAt, memoir: memoirAt } = textRules(policy)
 const ttlMs = Number(a['cache-ttl-seconds']) * 1000
 const stateDir = path.join(a.dir, 'state')
+const prices = passthrough || !a['price-feed'] ? undefined : feed({ dir: repo, data: a.dir, log: (line) => console.error(`${new Date().toISOString()} shaver: ${line}`) })
 const logRoot = path.join(a.dir, LOG_DIR)
 mkdirSync(stateDir, { recursive: true })
 const lastCalls = new LastCalls(path.join(stateDir, 'last-calls.json'))
@@ -495,6 +500,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   if (marked) described.ttl = marked
   if (ac) described.compactAt = ac.at
   if (req.launch?.ENABLE_TOOL_SEARCH !== undefined) described.toolSearchEnv = req.launch.ENABLE_TOOL_SEARCH
+  Object.assign(described, recorded(body.model))
   if (ac?.window) described.window = ac.window
   if (ac?.guessed) described.windowGuessed = true
   if (covers) described.covers = covers
@@ -569,7 +575,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
     // The messages as the client sent them, when they went up changed, so
     // what was taken (a newest answer's thinking, say) can be rebuilt.
     const changed = msgs.length !== body.messages.length || msgs.some((m, i) => JSON.stringify(m) !== JSON.stringify(body.messages[i]))
-    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, msgs, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
+    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, ...((e) => e && { modelEntry: writePolicy(p.logDir, e) })(recorded(body.model).modelEntry), protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, msgs, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
   }
   return p
 }
@@ -866,6 +872,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return void res.end(proto.error(503, 'shaver proxy: restarting; retry shortly'))
   }
   if (passthrough) return relay(req, res, received, original, upstream, url, proto, h)
+  prices?.check()
   let p: Prepared | undefined
   // The request prepared again, shaped as the last that worked (Frozen).
   let again: (() => Prepared | undefined) | undefined
@@ -1123,7 +1130,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const q = p ?? resent
         const u = usage.end().usage
         const provider = q ? q.provider : body?.provider
-        const b: BareLine = { time: q?.sent.time ?? new Date(arrived).toISOString(), model: q?.model ?? body?.model ?? 'unknown', ...(provider && { provider }), ...(u && { usage: u }), why: cut ? 'cut off' : why }
+        const model = q?.model ?? body?.model ?? 'unknown'
+        const b: BareLine = { time: q?.sent.time ?? new Date(arrived).toISOString(), model, ...(provider && { provider }), ...(u && { modelEntry: recorded(model).modelEntry, usage: u }), why: cut ? 'cut off' : why }
         const log = !a['log-step-events'] ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
         answeredBare(bareKey(), b, log)
       }
@@ -1317,7 +1325,7 @@ const usageFields = (u: Usage | undefined) =>
 function answeredResent(p: Prepared, usage: UsageReader, log?: WholeLog): void {
   const { usage: u, failure } = usage.end()
   const was = currentOf(p.key)
-  const b: BareLine = { time: p.sent.time, model: p.model, ...(p.provider && { provider: p.provider }), ...(u && { usage: u }), why: u ? 'resent' : 'no usage' }
+  const b: BareLine = { time: p.sent.time, model: p.model, ...(p.provider && { provider: p.provider }), ...(u && { modelEntry: recorded(p.model).modelEntry, usage: u }), why: u ? 'resent' : 'no usage' }
   if (log && failure) log.more = { ...log.more, failure }
   if (!u || !was.stats) return answeredBare(p.key, b, log)
   const stats = recordResent(journalOf(p.key), was.stats, new Date().toISOString(), u, p.sent.compaction)
@@ -1433,7 +1441,7 @@ async function forked(p: Pick<Prepared, 'key' | 'proto' | 'model' | 'provider'>,
     throw staged(err, text === undefined ? 'read' : 'usage', text)
   } finally {
     const why = text === undefined ? 'cut off' : 'no usage'
-    const line: ForkLine = { time: new Date().toISOString(), kind, model: p.model, ...(p.provider && { provider: p.provider }), ...(usage ? { usage } : { why }) }
+    const line: ForkLine = { time: new Date().toISOString(), kind, model: p.model, ...(p.provider && { provider: p.provider }), ...(usage ? { modelEntry: recorded(p.model).modelEntry, usage } : { why }) }
     journaling(`a ${kind} fork`, () => recordFork(journalOf(p.key), line))
     log({ status: r.status, ...(usage ? usageFields(usage) : { why }) })
   }

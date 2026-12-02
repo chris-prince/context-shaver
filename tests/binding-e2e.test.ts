@@ -83,7 +83,7 @@ async function proxy(up: string, on: boolean): Promise<Proxy> {
   delete env.CLAUDE_CONFIG_DIR
   if (on) env.SHAVER_DROP_UNBOUND_THINKING = '1'
   else delete env.SHAVER_DROP_UNBOUND_THINKING
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
   let err = ''
   const url = await new Promise<string>((ok, fail) => {
     child.stderr!.on('data', (c) => {

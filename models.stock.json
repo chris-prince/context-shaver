@@ -1,0 +1,287 @@
+// What the proxy knows of each model: its prices and how its prompt cache
+// behaves, by creator, then family, then model, each level overriding the one
+// above it field by field (src/models.ts). Under `providers`, what one provider
+// behind a router does differently (the provider a request pins,
+// Canonical.provider, as OpenCode pins OpenRouter's with provider.order).
+//
+// Layers: models.local.json (yours), models.org.json (your company's),
+// models.remote.json (written by the proxy from LiteLLM's price list) and this
+// file override one another in that order; each resolves a model on its own
+// first. Put only model-level values in models.local.json and models.org.json:
+// a family or creator value there beats every lower layer's value for each of
+// its models, even one set for that model alone. The feed writes only
+// model-level prices. Whole-line // comments are allowed.
+//
+// Fields, all optional at every level:
+// - input, output, read, write: dollars a million tokens. A price needs input,
+//   output and read. Writes cost 1.25x input at the 5-minute TTL and 2x at the
+//   hour; with automatic caching (protocol.ts) they're billed as plain input,
+//   which usage reports as uncached. A model whose writes cost something else
+//   gives `write`.
+// - long: { over, times, output }: a prompt over `over` tokens costs `times`
+//   as much in all, but its output `output` times as much where that's given.
+// - lookback: how far back from a breakpoint a request finds an entry
+//   (trim.ts, readThrough), or "unlimited"; 20 where unset, Anthropic's 20
+//   blocks and GPT-5.6's 20 user runs (local/openai-design.md, "CacheModel").
+// - lookbackCounts: "items" where, with automatic caching, the lookback counts
+//   input items, not user or tool-result runs (trim.ts, positionsOf). A probe
+//   whose runs are all alike can't tell them apart;
+//   probe-codex-model-details.ts --pads can.
+// - ttl: seconds an entry lasts unread, where the request's breakpoints don't say.
+// - summaryThreshold: tokens of earlier turns that start a summary fork, in
+//   place of the policy's `summary` rule; the policy still decides whether
+//   there are any.
+// - compaction: { at, kept, summary, summarized, cold, ms }: how the client
+//   compacts the conversation by itself, which the cost without the shaver
+//   counts (cost.ts). Past `at` tokens of prompt, a request reads it all and
+//   answers with `summary` tokens, taking `ms`. The prompt then keeps its base
+//   and `kept` tokens of the newest messages besides its summary, or with
+//   "prompts" the user's messages (up to PROMPTS_KEPT), where the journal
+//   doesn't fold what it keeps (compact-keep.ts). `summarized`: the tokens the
+//   summary takes in the prompt after, where less than its output. `cold`: the
+//   request after it reads none of its prompt from the cache, where the cache
+//   holds a prompt only as some request ended it and none ended at the base.
+//   Where a client compacts is worked out per request from its harness's
+//   settings (autocompact.ts); `at` stands where that can't be said.
+// - source: where the values came from.
+//
+// A name maps to its family by dropping its version numbers (gpt-6.2-sol is a
+// gpt-sol), so a version not listed gets its family's and creator's settings.
+{
+  "anthropic": {
+    // Claude Code compacts on a 200K window at 167K: the eight automatic
+    // compaction requests logged here that the shaver left untrimmed read
+    // 164.7-167.1K tokens (usage). The summary ran 6.6-8.9K tokens, and the next
+    // request came about a minute later. A compaction keeps the conversation's
+    // last round, with the files and such it restores (Claude Code 2.1.327's
+    // source; a token budget for the tail is off by default), so what it keeps
+    // doesn't grow with the window: 20K tokens. Five compactions logged here kept
+    // 11-29% past the base of 167K, about 15-45K with the summary, and one on
+    // 2026-11-08 about 10.6K besides it. (2026-11-18: was 20% of what came after
+    // the base, which on a 1M window kept ~175K.) Journals from 2026-11-18 fold
+    // what it keeps (compact-keep.ts), and `kept` stands only without that. The
+    // summary in the prompt after is shorter than its output, its analysis cut:
+    // 2.6-7.0K tokens, a median of 3.4K, over ten compactions logged here.
+    // The lookback and TTL are Anthropic's documented ones: 20 blocks, and 5
+    // minutes or an hour as each request's breakpoints ask (trim.ts, markedTtl).
+    "compaction": { "at": 165000, "kept": 20000, "summary": 7600, "summarized": 3400, "ms": 65000 },
+    "families": {
+      "claude-opus": {
+        "models": {
+          "claude-opus-5-5": { "input": 4, "output": 20, "read": 0.2 },
+          // OpenRouter's listing (2026-12-01).
+          "claude-opus-5": { "input": 5, "output": 25, "read": 0.5, "source": "OpenRouter 2026-12-01" },
+          // Older models, priced from OpenRouter's listing (2026-11-24); writes
+          // at the usual 1.25x and 2x.
+          "claude-opus-4-6": { "input": 5, "output": 25, "read": 0.5, "source": "OpenRouter 2026-11-24" },
+          "claude-opus-4-7": { "input": 5, "output": 25, "read": 0.5, "source": "OpenRouter 2026-11-24" },
+          "claude-opus-4-8": { "input": 5, "output": 25, "read": 0.5, "source": "OpenRouter 2026-11-24" }
+        }
+      },
+      "claude-fable": {
+        "models": {
+          "claude-fable-5-1": { "input": 10, "output": 50, "read": 0.25 },
+          // OpenRouter's listing (2026-11-16): reads at 0.025x input, writes at
+          // the usual 1.25x and 2x, as billed (scripts/check-prices.ts). The
+          // 1-hour TTL was probed on 2026-11-16, served by Anthropic, two reads
+          // per gap: read after 1, 30 and 58 minutes, gone after 62. The
+          // lookback is assumed to be Anthropic's documented 20 blocks.
+          // Fable 5.2's summaries run longer than Opus 5.5's: a median of
+          // 10,580 output tokens over 95 compactions (2026-11-23 and 24), where
+          // Opus 5.5's 743 came to 7,915.
+          "claude-fable-5-2": { "input": 8, "output": 40, "read": 0.2, "compaction": { "summary": 10000 }, "source": "OpenRouter 2026-11-16" },
+          // OpenRouter's listing (2026-12-01).
+          "claude-fable-5": { "input": 10, "output": 50, "read": 1, "source": "OpenRouter 2026-12-01" }
+        }
+      },
+      "claude-mythos": {
+        "models": {
+          "claude-mythos-5-1": { "input": 10, "output": 50, "read": 0.25 }
+        }
+      },
+      "claude-sonnet": {
+        "models": {
+          // Reads at 0.1, as billed through OpenRouter (scripts/check-prices.ts).
+          // Its summaries run longer than Opus 5.5's: a median of 9,000 output
+          // tokens over 108 compactions (2026-11-23 and 24).
+          "claude-sonnet-5-5": { "input": 2, "output": 10, "read": 0.1, "compaction": { "summary": 10000 } },
+          // Anthropic's pricing page, matching OpenRouter: reads at 0.1x input,
+          // not Sonnet 5.5's 0.05x, and no long-context surcharge across its 1M
+          // window. Claude Code 2.1.287 asks for a 5-minute TTL. Probed on
+          // 2026-10-27, two sessions per gap: each session's own 11.4K tokens
+          // were all read after 1 and 4 minutes, and rewritten after 6 and 10.
+          // The base before them, the same in every session, was read throughout.
+          "claude-sonnet-5": { "input": 2, "output": 10, "read": 0.2, "source": "Anthropic pricing page 2026-10-27" },
+          // OpenRouter's listing (2026-11-24); writes at the usual 1.25x and 2x.
+          "claude-sonnet-4-6": { "input": 3, "output": 15, "read": 0.3, "source": "OpenRouter 2026-11-24" }
+        }
+      },
+      "claude-haiku": {
+        "models": {
+          "claude-haiku-5-5": { "input": 0.1, "output": 0.5, "read": 0.01, "long": { "over": 100000, "times": 5 } }
+        }
+      }
+    }
+  },
+  "openai": {
+    // OpenAI's pricing page and prompt-caching guide (local/notes.md, "Check
+    // Codex in use"): writes at 1.25x input, the latest 50 breakpoints looked
+    // through, and entries kept at least 30 minutes after their last use. A
+    // Codex session read nearly all of it after 35 minutes and nothing after 59,
+    // so the 30 minutes is what's counted on.
+    "ttl": 1800,
+    // The lookback the Codex models are counted on for: 20 input items, about
+    // the least a probe has measured on any of them. How far their cache looks
+    // back has differed by upstream and by week (each family's probes, below:
+    // sol's 78 items on 2026-11-19 were 20 a week later, and astra's 79 were 19
+    // to 22), and counting on more than is there costs more than counting on
+    // less: a trim planned to read a prefix the cache doesn't find rewrites it.
+    // Replayed over sol sessions from 2026-11-26, with the anchor only where
+    // it's thought to read more and no boundary marked, counting on 78 where
+    // the cache looked back 20 or 40 cost 4% and 3% more than counting on what
+    // it did, and counting on 20 where it looked back 40 or 78 cost 1% and 0.2%
+    // more. With a request's two explicit breakpoints (trim.ts, liveEnd), which
+    // read whatever the lookback is, counting on 20 came within 0.4% of
+    // counting on the real one, for real ones of 5 to 78 items; so the lookback
+    // is counted on mostly where the breakpoints are off or refused
+    // (breakpoints.ts). It isn't 0: counting on none cost 0.6% to 1.6% more,
+    // and an unmarked request would always look cold (server.ts, prepare).
+    "lookback": 20,
+    "lookbackCounts": "items",
+    // OpenAI's long prompts: past 272K input tokens, input, reads and writes
+    // double and output is 1.5x (OpenRouter's listings, 2026-11-16).
+    "long": { "over": 272000, "times": 2, "output": 1.5 },
+    // Codex caps its auto-compact limit at 90% of the context window, and sol's
+    // is 272K (`codex debug models`, Codex 0.163.0), so `at` is 90% of 272K.
+    // It compacts remotely (v2): the answer is one encrypted item, the summary,
+    // which the prompt keeps after the user's messages. Two logged here
+    // (2026-10-24) counted 150-200 tokens, at about 20 of its characters a
+    // token; over 1,087 compactions osolmaz measured a median item of 15,820
+    // characters, so about 800 tokens. The request answers with more than the
+    // item, its reasoning with it. Over 5,548 compactions measured on
+    // 2026-11-23 and 24 (a request of 100K tokens or more answering with 1,000
+    // or more, the next in its session much smaller, the prompt never read
+    // again), luna's, sol's and astra's were alike: medians of 3,325 output
+    // tokens over 4,798 of sol's, 3,475 over 140 of luna's and 3,701 over 610
+    // of astra's, about 50s from the request to the next (sol 54s, astra 49s).
+    // The request after one read nothing from the cache in 90-100% of them,
+    // and wrote the prompt whole (`cold`): no request had ended at the base,
+    // and the cache holds a prompt only where one ended. A provider that
+    // caches every prefix (DeepInfra's, below) would read it, so `cold` is
+    // Codex's on OpenAI's cache, not automatic caching's. Where a machine's
+    // Codex sets a larger window, autocompact.ts reads it.
+    "compaction": { "at": 244800, "kept": "prompts", "summary": 3500, "summarized": 800, "cold": true, "ms": 50000 },
+    "families": {
+      "gpt-luna": {
+        // Luna's lookback counts input items, as sol's does (probed on
+        // 2026-11-19): read with 79 items after the cached prefix, nothing
+        // with 80, at 16.3K tokens after it unpadded and 7.3K with 3 padding
+        // items a run, at 36 and 19 runs. Not probed since.
+        "models": {
+          "gpt-6-luna": { "input": 0.1, "output": 0.5, "read": 0.01, "write": 0.125 },
+          // OpenRouter's listing (2026-11-24); lookback, TTL and compaction
+          // are gpt-6-luna's, not probed.
+          "gpt-5.6-luna": { "input": 0.2, "output": 1.2, "read": 0.02, "write": 0.25, "source": "OpenRouter 2026-11-24" }
+        }
+      },
+      "gpt-sol": {
+        // Sol's window is 272K (`codex debug models`, Codex 0.163.0). Its
+        // lookback counts input items: probed on 2026-11-19 through Codex
+        // 0.165.0 (probe-codex-model-details.ts lookback --pads), with 0, 1 and
+        // 3 padding items a run, it read with 78 items after the cached prefix
+        // and nothing with 80 or more, at 18 to 39 runs back and 7.9K to 18.3K
+        // tokens after it. The 38 runs measured on 2026-11-17 were runs of 2
+        // items, a call and its output. These were served by Bedrock (a
+        // response's model global.openai.gpt-6.1-sol). Served by OpenAI's own
+        // API, reads past the newest entry came and went (read at 36 to 40
+        // items in one session, nothing at 33 to 48 in others) and a miss still
+        // read the first 11,435 tokens, where no lookback fits. Probed again on
+        // 2026-11-26, through Codex 0.165.0 and served by Bedrock as before, it
+        // read with 15, 17, 19 and 20 items after the cached prefix and nothing
+        // with 21 to 82, over ten sessions of 9 to 80 runs.
+        "models": {
+          // Prices from OpenAI's model page, matching OpenRouter's: reads at
+          // 0.05x input, not luna's 0.1x, and writes at 1.25x. The TTL was
+          // probed on 2026-10-27 through Codex 0.163.0, two sessions per gap:
+          // all read after 28 minutes, nothing after 32 or 60. So the 30
+          // minutes is a hard edge, not a floor.
+          "gpt-6.1-sol": { "input": 2, "output": 10, "read": 0.1, "write": 2.5, "source": "OpenAI model page 2026-10-27" },
+          // OpenRouter's listing (2026-11-24), 6.1's prices; lookback, TTL and
+          // compaction are 6.1's, not probed.
+          "gpt-6.2-sol": { "input": 2, "output": 10, "read": 0.1, "write": 2.5, "source": "OpenRouter 2026-11-24" },
+          "gpt-6-sol": { "input": 2, "output": 10, "read": 0.2, "write": 2.5, "source": "OpenRouter 2026-11-24" },
+          // OpenAI's standard tier on OpenRouter (2026-12-01).
+          "gpt-5.6-sol": { "input": 5, "output": 30, "read": 0.5, "write": 6.25, "source": "OpenRouter 2026-12-01" }
+        }
+      },
+      "gpt-terra": {
+        // Prices from OpenRouter's listings (2026-11-16): reads at 0.05x input,
+        // writes at 1.25x. The TTL was probed on 2026-11-16 through OpenRouter
+        // (check-prices.ts --lifetime): entries read after 1, 15 and 28
+        // minutes, nothing after 32. The lookback counts input items, as sol's
+        // does (probed on 2026-11-19, with 0 and 3 padding items a run): terra
+        // read with 38 and 25, nothing with 42 and 38, so about 37 (the two
+        // sessions disagree by one). On 2026-11-26 terra, answering as
+        // gpt-6.1-terra, read with 29 and 40 items after the cached prefix and
+        // nothing with 47 to 81, in one session. Past its lookback terra still
+        // read the session's opening, about 21.5K tokens (14.9K on 2026-11-26),
+        // a read this table doesn't model. Terra's window is 500K where Codex's
+        // model catalog lists it (`codex debug models`, Codex 0.169.0), so Codex
+        // compacts it at 450K (90% of 500K); a ChatGPT sign-in's catalog
+        // doesn't list terra yet. The compaction's summary and time are sol's,
+        // not measured on terra.
+        "compaction": { "at": 450000 },
+        "models": {
+          "gpt-6.1-terra": { "input": 1, "output": 5, "read": 0.05, "write": 1.25, "source": "OpenRouter 2026-11-16" },
+          // OpenAI's pricing page's Standard tier, long context included
+          // (2026-11-25; Flex is half). Codex's model catalog lists it at a 272K
+          // window (`codex debug models`, Codex 0.172.0), so it compacts at
+          // 244.8K, not 6.1-terra's 450K.
+          "gpt-5.6-terra": { "input": 2, "output": 12, "read": 0.2, "write": 2.5, "compaction": { "at": 244800 }, "source": "OpenAI pricing page 2026-11-25" }
+        }
+      },
+      "gpt-astra": {
+        // Prices from OpenRouter's listings: reads at 0.1x input, writes at
+        // 1.25x. The TTL is terra's (probed 2026-11-16). The lookback counts
+        // input items (probed on 2026-11-19): astra read with 79 items after
+        // the cached prefix, nothing with 86. On 2026-11-26, served by Bedrock
+        // (global.openai.gpt-6-astra), it read with 19 items after it and
+        // nothing with 23 to 83. The compaction's summary and time are sol's.
+        "models": {
+          "gpt-6-astra": { "input": 10, "output": 50, "read": 1, "write": 12.5, "source": "OpenRouter 2026-11-16" },
+          // OpenRouter's listing (2026-11-24). Lookback, TTL and compaction are
+          // 6's, not probed.
+          "gpt-6.2-astra": { "input": 8, "output": 40, "read": 0.4, "write": 10, "source": "OpenRouter 2026-11-24" }
+        }
+      },
+      "gpt-cyber": {
+        "models": {
+          // OpenAI's published price; OpenRouter doesn't list it (its
+          // long-context rates are trackers', not OpenAI's). Lookback, TTL and
+          // compaction are sol's, not probed.
+          "gpt-5.6-cyber": { "input": 12.5, "output": 75, "read": 1.25, "write": 15.625, "source": "OpenAI 2026-11-24" }
+        }
+      }
+    }
+  },
+  "deepseek": {
+    "families": {
+      "deepseek-flash": {
+        "models": {
+          // Priced apart by each provider, so only per provider.
+          "deepseek/deepseek-v4.1-flash": {
+            "providers": {
+              // Measured through OpenRouter (mini-ctx-opencode's notes.md and
+              // cache-behavior.md; local/notes.md, "DeepInfra lookback"): an
+              // hour's TTL, writes at the input price, and an entry for every
+              // 128-token prefix, found however far back it is. Warm requests
+              // read their entry reliably (26 of 26 there; every one in a real
+              // OpenCode session here).
+              "deepinfra": { "input": 0.14, "output": 0.42, "read": 0.0042, "lookback": "unlimited", "summaryThreshold": 7000 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

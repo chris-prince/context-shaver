@@ -61,12 +61,12 @@ export function totals(stateDir: string, ttlMs: number): string {
       }
       for (const k of forksOf(file)) {
         if (k.kind === 'optimize') continue
-        const v = k.usage ? spent(k.model, k.provider, k.usage) : 0
+        const v = k.usage ? spent(k.model, k.provider, k.usage, k.modelEntry) : 0
         count(key, k.model, { actual: v, saved: { [SUMMARIES]: -v } })
         forks += v
       }
       for (const b of bareLines(file)) {
-        const v = b.usage ? spent(b.model, b.provider, b.usage) : 0
+        const v = b.usage ? spent(b.model, b.provider, b.usage, b.modelEntry) : 0
         count(key, b.model, { without: v, actual: v })
       }
     } catch {

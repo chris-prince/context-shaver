@@ -72,7 +72,7 @@ async function proxy(up: string, on: boolean, rules: object = SETTLING): Promise
   // On is the default, so it's the variable unset; off is 0.
   if (on) delete env.SHAVER_CODEX_BREAKPOINTS
   else env.SHAVER_CODEX_BREAKPOINTS = '0'
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
   let err = ''
   const url = await new Promise<string>((ok, fail) => {
     child.stderr!.on('data', (c) => {

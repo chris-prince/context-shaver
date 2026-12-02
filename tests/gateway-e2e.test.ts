@@ -56,7 +56,7 @@ function start(up: string, dir: string, policy: string, mode: string, prefix?: s
   const env: NodeJS.ProcessEnv = { ...process.env, SHAVER_MODE: mode }
   if (prefix) env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX = prefix
   else delete env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
   let err = ''
   const url = new Promise<string>((ok) => child.stderr!.on('data', (c) => {
     err += c

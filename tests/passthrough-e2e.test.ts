@@ -46,7 +46,7 @@ async function upstream() {
 }
 
 function start(up: string, dir: string, policy: string, mode: string): { child: ChildProcess; url: Promise<string>; exit: Promise<{ code: number | null; err: string }> } {
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_MODE: mode } })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_MODE: mode } })
   let err = ''
   const url = new Promise<string>((ok) => child.stderr!.on('data', (c) => {
     err += c

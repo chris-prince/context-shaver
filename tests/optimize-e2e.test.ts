@@ -62,7 +62,7 @@ async function proxy(up: string, args: string[] = []): Promise<Proxy> {
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify({ skill_shaver_rules: [{ name: '*', action: 'keep' }] }, null, 2) + '\n')
   // Port 0: the proxy takes a free port as it binds, and names it.
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--policy', policy, ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, ...args], { stdio: ['ignore', 'ignore', 'pipe'] })
   let err = ''
   const url = await new Promise<string>((ok, fail) => {
     child.stderr!.on('data', (d) => {

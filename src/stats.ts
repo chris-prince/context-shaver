@@ -27,7 +27,7 @@ import { blocks, CLAUDE_CODE, isPrompt, type ApiMsg, type Block, type Convention
 import type { Cost } from './cost.ts'
 import type { Kept } from './compact-keep.ts'
 import { loaded as alwaysLoaded } from './defer.ts'
-import { entryOf, modelOf } from './models.ts'
+import { known, modelOf, type Entry, type Layer } from './models.ts'
 
 export type Tool = { type?: string; name?: string; defer_loading?: boolean }
 
@@ -62,6 +62,11 @@ export type Sent = {
   // where unset (launch-vals.ts); none where not started by the launcher, or
   // before 2026-11-25.
   toolSearchEnv?: string
+  // The model's entry it was priced and cached on, merged from the model files
+  // (models.ts, resolve), and the layer of each field not from stock; none
+  // before 2026-12-01.
+  modelEntry?: Entry
+  modelLayers?: Record<string, Layer>
   // The context window its client works from, and whether that is guessed
   // from the model (autocompact.ts); none before 2026-11-06.
   window?: number
@@ -103,10 +108,12 @@ export type Stats = {
   provider?: string
   // The latest request's Sent.ttl; none before 2026-10-22.
   ttl?: number
-  // The latest request's Sent.compactAt, toolSearchEnv, window and
-  // windowGuessed.
+  // The latest request's Sent.compactAt, toolSearchEnv, modelEntry,
+  // modelLayers, window and windowGuessed.
   compactAt?: number | null
   toolSearchEnv?: string
+  modelEntry?: Entry
+  modelLayers?: Record<string, Layer>
   window?: number
   windowGuessed?: boolean
   // Whether the latest request was a prompt suggestion, which counts as no
@@ -443,6 +450,8 @@ export function observe(prev: Stats | undefined, r: Sent, inputTokens: number, o
     ...(r.ttl && { ttl: r.ttl }),
     ...(r.compactAt !== undefined && { compactAt: r.compactAt }),
     ...(r.toolSearchEnv !== undefined && { toolSearchEnv: r.toolSearchEnv }),
+    ...(r.modelEntry && { modelEntry: r.modelEntry }),
+    ...(r.modelLayers && Object.keys(r.modelLayers).length && { modelLayers: r.modelLayers }),
     ...(r.window && { window: r.window }),
     ...(r.windowGuessed && { windowGuessed: true }),
     suggestion: !!r.suggestion,
@@ -732,11 +741,12 @@ export function render(s: Stats, session: string, estimated = false, cost?: Cost
   return out.join('\n')
 }
 
-// A model with no price. One not in the table at all (models.ts, entryOf) is
-// also trimmed on DEFAULT's cache settings, Anthropic's: its lookback, write and
-// read prices and horizon, which time trims and cold requests, may not fit it.
+// A model with no price. One whose model and family are in no model file
+// (models.ts, known) is also trimmed on DEFAULT's cache settings, Anthropic's:
+// its lookback, write and read prices and horizon, which time trims and cold
+// requests, may not fit it.
 export const unpriced = (model: string, provider: string | undefined, costs: string, trims: string) =>
-  entryOf(model)
+  known(model)
     ? `No price known to shaver for: ${model}\n${costs}${provider ? ` (provider: ${provider})` : ''}.`
     : `Model not known to shaver: ${model}\n${costs}, ${trims}`
 

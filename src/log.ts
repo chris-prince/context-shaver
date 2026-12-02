@@ -313,6 +313,8 @@ export function writeDefs(dir: string, body: { system?: unknown; tools?: Array<{
 // Saves the policy the proxy runs, if not saved before; returns its hash, for
 // the request line's `policy`. It is the policy as loaded (an older form
 // upgraded), and {} when there is no policy file.
+// The model entry a request is priced and cached on (models.ts, resolve) is
+// saved the same way, for the request line's `modelEntry`.
 export function writePolicy(dir: string, policy: unknown): string {
   const json = JSON.stringify(policy)
   const h = hash(json)
