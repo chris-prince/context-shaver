@@ -5,9 +5,10 @@
 //
 // The key is the conversation's state and log folder name. Its summary records
 // are checked against the messages of its last logged request, as the proxy
-// checks them against the request asking, and the version is that request's
-// proxy's. A summary fork in flight and requests the journal missed are known
-// only to a running proxy, so neither is shown. The cost is the session's, its
+// checks them against the request asking, and the version and policy are that
+// request's proxy's. A summary fork in flight and requests the journal missed
+// are known only to a running proxy, so neither is shown. The cost is the
+// session's, its
 // ancestor conversations and subagents included, as the proxy's is (src/info.ts,
 // othersOf).
 
@@ -15,6 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { infoText, journaled, othersOf, summariesFrom } from '../src/info.ts'
+import { policyHash } from '../src/gateway.ts'
 import { LOG_DIR, objectsOf, receivedOf } from '../src/log.ts'
 import { ignoredMarks } from '../src/journal.ts'
 import { turnsOf, validChain } from '../src/summary.ts'
@@ -61,6 +63,11 @@ if (last && sums.chain.length) {
   const ids = existsSync(idsFile) ? JSON.parse(readFileSync(idsFile, 'utf8')) : { turns: {} }
   valid = validChain(sums.chain, msgs, turnsOf(msgs, ids.turns, () => NaN)).length
 }
+// The policy that request ran, hashed as the proxy hashes it. A proxy with no
+// policy file journals an empty one, which it calls none.
+const policyFile = last?.policy && path.join(objectsOf(logDir), `${last.policy}.json`)
+const ran = policyFile && existsSync(policyFile) ? JSON.parse(readFileSync(policyFile, 'utf8')) : undefined
+const policy = !ran ? 'unknown' : Object.keys(ran).length ? policyHash(ran) : 'none'
 const state = existsSync(path.join(stateDir, `${key}.json`)) ? JSON.parse(readFileSync(path.join(stateDir, `${key}.json`), 'utf8')) : {}
 const others = othersOf(stateDir, key, (k) => journaled(stateDir, k, ttlMs))
-console.log(infoText(key, last?.version ?? 'unknown', stats, false, cost, sums, state.summarized ?? 0, { valid, ignoredMarks: ignoredMarks(path.join(stateDir, `${key}.journal.jsonl`)) }, others))
+console.log(infoText(key, last?.version ?? 'unknown', policy, stats, false, cost, sums, state.summarized ?? 0, { valid, ignoredMarks: ignoredMarks(path.join(stateDir, `${key}.journal.jsonl`)) }, others))

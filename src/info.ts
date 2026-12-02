@@ -170,7 +170,7 @@ const toolSearchValue = (v: string | undefined) => (v === undefined ? 'unknown' 
 // one answering that nothing was complete, empty; and the rest dropped: a
 // record replaced or no longer fitting the messages, or one from before
 // outcomes were counted.
-export function infoText(key: string, version: string, s: Stats, estimated: boolean, c: Cost | undefined, sums: Summaries, summarized: number, live: Live, others: Other[] = []): string {
+export function infoText(key: string, version: string, policy: string, s: Stats, estimated: boolean, c: Cost | undefined, sums: Summaries, summarized: number, live: Live, others: Other[] = []): string {
   const session = c && others.reduce((t, o) => (o.cost ? plus(t, withForks(o.cost, o.spent)) : t), withForks(c, sums.spent))
   const applied = Math.min(summarized, live.valid)
   const pending = live.valid - applied + (live.inFlight ? 1 : 0)
@@ -189,5 +189,5 @@ export function infoText(key: string, version: string, s: Stats, estimated: bool
     ...(live.searchOff ? [`Tool deferral disabled. Set ENABLE_TOOL_SEARCH=true and restart Claude to fix it. Your current value is: ${toolSearchValue(s.toolSearchEnv)}`] : []),
   ]
   const text = render(s, key, estimated, session, forks, noteOf(others), elsewhereOf(others, s), warnings)
-  return '```\n' + `Shaver Version: ${version}\n` + text + '\n```'
+  return '```\n' + `Shaver Version: ${version} (Policy: ${policy})\n` + text + '\n```'
 }

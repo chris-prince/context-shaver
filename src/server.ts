@@ -122,7 +122,9 @@ if (headerPrefix && !validPrefix(headerPrefix)) {
   console.error(`shaver: SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX is "${headerPrefix}", which can't start a header name; use letters, digits and hyphens`)
   process.exit(1)
 }
-const gatewayTags = headerPrefix ? tags(headerPrefix, version, passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none') : {}
+// The policy's hash, as the gateway header and `shaver info` give it.
+const policyId = passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none'
+const gatewayTags = headerPrefix ? tags(headerPrefix, version, policyId) : {}
 const unreported = headerPrefix && !passthrough ? new Unreported(headerPrefix) : undefined
 if (unreported) {
   const file = path.join(stateDir, 'unreported.json')
@@ -600,10 +602,10 @@ function stats(proto: Protocol, h: Harness | undefined, key: string, body: Canon
   const searchOff = h?.name === 'claude' && !searchOn(body, proto.searchTool)
   const live = { valid, inFlight: summaryForking.has(key), missed, ignoredMarks: ignoredMarks(journalOf(key)), searchOff }
   const others = othersOf(stateDir, key, currentOf)
-  if (s) return infoText(key, version, s, false, c, sums, load(key)?.summarized ?? 0, live, others)
+  if (s) return infoText(key, version, policyId, s, false, c, sums, load(key)?.summarized ?? 0, live, others)
   const described = describe(sent, { tools: 0, reasoning: 0 }, new Date().toISOString(), false, h?.conventions ?? NO_CONVENTIONS, h?.alwaysLoaded)
   if (trimmed) splitShaved(described, trimmed)
-  return infoText(key, version, estimate(described), true, c, sums, load(key)?.summarized ?? 0, live, others)
+  return infoText(key, version, policyId, estimate(described), true, c, sums, load(key)?.summarized ?? 0, live, others)
 }
 
 // What each thinking block of a response bills when sent back: the output

@@ -48,23 +48,24 @@ test("shaver info's costs are the session's, with a note first saying what they 
     // No price for its model: a conversation, but not counted.
     { key: 'u', stats: s, spent: 0 },
   ]
-  const out = infoText('k', 'v', s, false, cost(1), sums, 0, { valid: 0 }, others)
+  const out = infoText('k', 'v', 'p', s, false, cost(1), sums, 0, { valid: 0 }, others)
+  assert.match(out, /^```\nShaver Version: v \(Policy: p\)\n/)
   const actual = 1 + 2 + 4 + 8 + 16 + 0.25 + 0.5
   assert.match(out, new RegExp(`Shaver Summary\\n\\n  « Includes 1 ancestor conv, 1 subagent, 4 side reqs\\. »\\n\\n  Costs \\(session\\)\\n +\\$62\\.00 if no shaver.*\\n +\\$${actual.toFixed(2).replace('.', '\\.')} actual`))
   // The conversation left out is warned of at the bottom, with the journal's
   // misses and ignored breakpoints.
-  const warned = infoText('k', 'v', s, false, cost(1), sums, 0, { valid: 0, missed: 2, ignoredMarks: 1 }, others)
+  const warned = infoText('k', 'v', 'p', s, false, cost(1), sums, 0, { valid: 0, missed: 2, ignoredMarks: 1 }, others)
   const one = (t: string) => t.slice(t.indexOf('WARNINGS')).replace(/\n    /g, ' ')
   assert.match(one(warned), /^WARNINGS\n\n  - Model not known to shaver: m Costs omit 1 conv, which may have been trimmed inefficiently\.\n  - Since shaver started, the journal missed 2 requests; see proxy\.log\.\n  - The server ignored the explicit breakpoints on 1 request, .*; see scripts\/audit\.ts\.\n```$/)
   // Claude Code's tool search being off is warned of, last, with the user's
   // value as journaled: as set, unset, or unknown without the launcher.
-  const off = (v?: string) => one(infoText('k', 'v', { ...s, ...(v !== undefined && { toolSearchEnv: v }) }, false, cost(1), sums, 0, { valid: 0, searchOff: true }, others))
+  const off = (v?: string) => one(infoText('k', 'v', 'p', { ...s, ...(v !== undefined && { toolSearchEnv: v }) }, false, cost(1), sums, 0, { valid: 0, searchOff: true }, others))
   assert.match(off('auto:10'), /\n  - Tool deferral disabled\. Set ENABLE_TOOL_SEARCH=true and restart Claude to fix it\. Your current value is: auto:10\n```$/)
   assert.match(off(''), /Your current value is: unset\n```$/)
   assert.match(off(), /Your current value is: unknown\n```$/)
   assert.doesNotMatch(warned, /ENABLE_TOOL_SEARCH/)
   // Without a cost, only the session's own missing price is warned of.
-  assert.match(one(infoText('k', 'v', s, false, undefined, sums, 0, { valid: 0 }, others)), /^WARNINGS\n\n  - Model not known to shaver: m Costs aren't shown, and shaver may trim inefficiently!\n```$/)
+  assert.match(one(infoText('k', 'v', 'p', s, false, undefined, sums, 0, { valid: 0 }, others)), /^WARNINGS\n\n  - Model not known to shaver: m Costs aren't shown, and shaver may trim inefficiently!\n```$/)
   // The breakdown and speedup are the session's too: the summaries' spend
   // charged to their saving.
   assert.match(out, /\$31\.00 \(50%\) conv:tools/)
@@ -75,7 +76,7 @@ test("shaver info's costs are the session's, with a note first saying what they 
   // side requests.
   assert.match(out, /spanning .*\n  \+ 2 requests across 2 turns, in ancestor convs\n  \+ 2 requests across 2 turns, in subagents\n  \+ 4 side reqs\n/)
   // With nothing else in the session, there's no note.
-  assert.doesNotMatch(infoText('k', 'v', s, false, cost(1), sums, 0, { valid: 0 }), /Includes/)
+  assert.doesNotMatch(infoText('k', 'v', 'p', s, false, cost(1), sums, 0, { valid: 0 }), /Includes/)
 })
 
 test("a conversation going on from one in another session brings that session's in", () => {
@@ -87,22 +88,22 @@ test("a conversation going on from one in another session brings that session's 
   assert.deepEqual(others.map((o) => o.key).sort(), ['claude-new-main-bbbb', 'claude-old-ag1-cccc', 'claude-old-main-aaaa', 'claude-old-main-bbbb'])
   assert.equal(others.find((o) => o.key === 'claude-old-ag1-cccc')!.agent, 'ag1')
   // Each adds the turns it adds: the one going on from another, those past it.
-  const out = infoText('claude-new-main-dddd', 'v', { ...s, turns: 4 }, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, others)
+  const out = infoText('claude-new-main-dddd', 'v', 'p', { ...s, turns: 4 }, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, others)
   assert.match(out, /\+ 15 requests across 15 turns, in ancestor convs\n  \+ 5 requests across 3 turns, in subagents/)
   // The conversation asking going on from one counts that one's turns itself.
   const asking = othersOf(dir, 'claude-new-main-bbbb', read)
-  assert.match(infoText('claude-new-main-bbbb', 'v', read('claude-new-main-bbbb').stats, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, asking), /\+ 15 requests across 6 turns, in ancestor convs/)
+  assert.match(infoText('claude-new-main-bbbb', 'v', 'p', read('claude-new-main-bbbb').stats, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, asking), /\+ 15 requests across 6 turns, in ancestor convs/)
 })
 
 test("a lone request adds at most its prompt's turn, and none if it's the client's compaction", () => {
   const lone = (more: object) => ({ key: 'x', stats: { ...s, requests: 1, turns: 42, ...more }, cost: cost(1), spent: 0 })
-  const text = (more: object) => infoText('k', 'v', s, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, [lone(more)])
+  const text = (more: object) => infoText('k', 'v', 'p', s, false, cost(1), { chain: [], spent: 0, requests: 0 }, 0, { valid: 0 }, [lone(more)])
   assert.match(text({}), /\+ 1 request across 1 turn, in ancestor convs/)
   assert.match(text({ compaction: true }), /\+ 1 request, in ancestor convs\n/)
 })
 
 test("the summary requests' outcomes are shown as errors (failed and rejected), empty (nothing complete), and the rest dropped", () => {
-  const fates = (sums: object, summarized: number, live: { valid: number; inFlight?: boolean }) => infoText('k', 'v', s, false, cost(1), { chain: [], spent: 0, ...sums } as never, summarized, live).match(/summary creation requests?\n {6}(.*)/)![1]
+  const fates = (sums: object, summarized: number, live: { valid: number; inFlight?: boolean }) => infoText('k', 'v', 'p', s, false, cost(1), { chain: [], spent: 0, ...sums } as never, summarized, live).match(/summary creation requests?\n {6}(.*)/)![1]
   // 7 requests: 2 applied, 1 in flight, 1 failed, 1 rejected, 1 empty, and 1 recorded but since replaced.
   const outcomes = { recorded: 2, salvaged: 1, failed: 1, rejected: 1, 'nothing-complete': 1 }
   assert.equal(fates({ requests: 7, outcomes }, 2, { valid: 2, inFlight: true }), '2 applied, 1 pending, 1 empty, 2 errors, 1 dropped')
