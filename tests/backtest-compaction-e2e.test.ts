@@ -43,7 +43,7 @@ const POLICY = {
     tool: [],
     'tool:skill': [],
     reasoning: [],
-    user_and_assistant_text: { summary_threshold_tokens: 1e9, memoir_threshold_tokens: 1e9 },
+    user_and_assistant_text: [{ action: 'summary', eligible_after: '1000000000 tokens' }, { action: 'memoir', eligible_after: '1000000000 tokens' }],
   },
   tool_shaver_rules: { claude: [] },
   skill_shaver_rules: [],

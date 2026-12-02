@@ -470,8 +470,14 @@ A system message left empty goes.
     "skill_calls": [{ "action": "drop", "eligible_after": "0 turns" }],
     "tool_search_calls": [],
     "other_tool_calls": [{ "action": "drop", "eligible_after": "4 requests" }],
-    "reasoning": [{ "action": "drop", "eligible_after": "0 turns" }],
-    "user_and_assistant_text": { "summary_threshold_tokens": 20000, "memoir_threshold_tokens": "never" }
+    "reasoning": [
+      { "action": "drop", "eligible_after": "0 turns" },
+      { "action": "drop", "eligible_after": "20000 tokens" }
+    ],
+    "user_and_assistant_text": [
+      { "action": "summary", "eligible_after": "15000 tokens" },
+      { "action": "memoir", "eligible_after": "15000 tokens" }
+    ]
   }
 }
 ```
@@ -598,22 +604,29 @@ session's stats start again only with a new conversation, so a change asks
 for `/clear` in every active session on the machine.
 
 The user's and the assistant's text are never stubbed or dropped, only
-summarized, so their entry in `conversation_shaver_rules`,
+summarized, so their rules in `conversation_shaver_rules`,
 `user_and_assistant_text` (named for `shaver info`'s `user` and `assistant`),
-holds two thresholds rather than rules.
-`summary_threshold_tokens` turns on heavy compaction (below): a summary fork is
-made once the completed turns past the last one offered hold that many tokens
-of the user's and the assistant's text. The default is 15000; a model can set its own
-(`summaryThreshold` in `models.ts`, 7000 for DeepSeek at DeepInfra). Without the
-key, or with `"never"`, no record is made or sent.
+have two actions of their own, at most one rule each, eligible after a token
+count. Without a rule, that step is off; `[]` makes no records.
+`summary` turns on heavy compaction (below): a summary fork is made once the
+completed turns past the last one offered hold that many tokens of the user's
+and the assistant's text. Unlike other rules' `N tokens`, which keep the
+newest N, it makes a record of all of them, a batch at a time. The default is
+15000; a model can set its own (`summaryThreshold` in `models.ts`, 7000 for
+DeepSeek at DeepInfra).
 
-`memoir_threshold_tokens` turns on the memoir (below): once the records hold
-more than that many tokens, the oldest are merged into it. It is 15000 in the
-default policy. Without the key, or with `"never"`, no record is merged. A
-policy file from before the memoir, with a summary threshold but no memoir
-threshold, is given 15000 when it loads, and a summary threshold of 20000, the
-default then, becomes 15000 too; the old text is kept as `.old`. To keep the
-memoir off, write `"never"`.
+`memoir` turns on the memoir (below), and needs a `summary` rule: once the
+records hold more than that many tokens, the oldest are merged into it. It is
+15000 in the default policy.
+
+A policy file that still holds the two thresholds this key had until
+2026-12-01 (`summary_threshold_tokens` and `memoir_threshold_tokens`, a number
+or `"never"`) is rewritten with rules when it loads, the old text kept as
+`.old`, and caught up then, once, with defaults added since: a memoir at 15000
+where it has none, a summary at 15000 where it was 20000 with no memoir or
+with the memoir at 15000, and reasoning dropped after 20000 tokens as well
+where it was dropped only at the end of a turn. A policy saved in the logs is
+rewritten the same way, without the catch-up, so it reads as it ran.
 
 `force_trim_before_autocompact` (top level, as `{ "on_proximity_to_autocompact":
 "20000 tokens", "if_trim_saves_at_least": "20000 tokens" }`, off without it)
@@ -962,7 +975,7 @@ record is kept apart from sending it.
 
 - **Made while the cache is warm.** Once a request's completed turns, since
   the turn the last summary fork was offered at, hold
-  `summary_threshold_tokens` tokens of the user's and the assistant's text as
+  the `summary` rule's tokens of the user's and the assistant's text as
   sent (not tool calls or results, reasoning, or the harness's messages),
   counted as the stats count them from the API's usage, the proxy sends a summary fork of it
   after it is answered, as the user's next prompt would come: once a reply
@@ -1026,7 +1039,7 @@ record is kept apart from sending it.
   In `shaver info` each record counts as `summary` and is dated by the first
   message it replaced, so several records can fall in several age rows.
 - **Merged into the memoir once they hold too much.** Each time a record is
-  kept, if the records hold more than `memoir_threshold_tokens` by their output
+  kept, if the records hold more than the `memoir` rule's tokens by their output
   tokens, the oldest are merged until the rest fit. The memoir is one assistant
   message before the records left: a line saying it holds the titles of the
   session's oldest arcs of work, then each merged arc's title and minutes under

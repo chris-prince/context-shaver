@@ -20,23 +20,24 @@ type Unit = 'request' | 'turn' | 'token'
 const AFTER = /^(\d+) (request|turn|token)s?$/
 
 // A rule's `eligible_after` as its unit and count; none if it is neither.
-export function afterOf(r: Rule): { on: Unit; wait: number } | undefined {
+export function afterOf(r: Pick<Rule, 'eligible_after'>): { on: Unit; wait: number } | undefined {
   const m = typeof r?.eligible_after === 'string' ? AFTER.exec(r.eligible_after) : null
   return m ? { on: m[2] as Unit, wait: Number(m[1]) } : undefined
 }
-// Of the user's and the assistant's text: `summary_threshold_tokens` is how
-// many tokens of completed turns a record leaves uncovered before the proxy
-// asks for the next (summary.ts); without it, none is made or applied.
-// `memoir_threshold_tokens` is how many tokens the records can hold before the
-// oldest are merged into the memoir (summary.ts); without it, none are.
-// Either can be "never", which is the same as leaving it out, written out.
-type Threshold = number | 'never'
-type Text = { summary_threshold_tokens?: Threshold; memoir_threshold_tokens?: Threshold }
+// The user's and the assistant's text has rules of its own, each timed in
+// tokens, at most one of each. A `summary` rule batches: once a request leaves
+// that many tokens of completed turns uncovered by records, the proxy asks for
+// the next record, which covers whole arcs up to the turn going on, not
+// keeping the newest back as a drop by tokens does (summary.ts). A `memoir`
+// rule keeps the newest: once the records hold more than that many tokens, the
+// oldest are merged into the memoir (summary.ts). Without a rule, no records
+// or no memoir.
+type TextRule = { action: 'summary' | 'memoir'; eligible_after: string }
 // Each kind's key. A policy lists every one, `[]` for a kind it doesn't trim
 // (parsePolicy); a kind's rules are its key's alone (rulesFor).
 const KEYS = { file_read_calls: 'file_read', file_edit_calls: 'file_edit', shell_calls: 'command', web_calls: 'web', skill_calls: 'skill', tool_search_calls: 'tool_search', other_tool_calls: 'tool', reasoning: 'reasoning' } as const satisfies Record<string,Kind>
 type Key = keyof typeof KEYS
-export type PartRules = Partial<Record<Key, Rule[]>> & { user_and_assistant_text?: Text }
+export type PartRules = Partial<Record<Key, Rule[]>> & { user_and_assistant_text?: TextRule[] }
 
 // The harness's notes trimmed by a tool kind's rules (notes.ts): a note
 // about a file by file_read_calls', a task's output by shell_calls'. Only their
@@ -77,12 +78,14 @@ export function forcedTrimOf(p: Policy): { proximity: number; saves: number } | 
   return proximity ? { proximity, saves: tokensOf(f?.if_trim_saves_at_least) ?? proximity } : undefined
 }
 
-// The policy's summary and memoir thresholds, if any.
-// The thresholds as token counts, one that is "never" left out.
-export function textRules(p: Policy): { summary_threshold_tokens?: number; memoir_threshold_tokens?: number } {
-  const t = p.conversation_shaver_rules?.user_and_assistant_text ?? {}
-  const count = (n?: Threshold) => (n === 'never' ? undefined : n)
-  return { summary_threshold_tokens: count(t.summary_threshold_tokens), memoir_threshold_tokens: count(t.memoir_threshold_tokens) }
+// The policy's summary and memoir rules as token counts, if it has them.
+export function textRules(p: Policy): { summary?: number; memoir?: number } {
+  const rules = p.conversation_shaver_rules?.user_and_assistant_text ?? []
+  const at = (action: TextRule['action']) => {
+    const r = rules.find((r) => r.action === action)
+    return r && afterOf(r)!.wait
+  }
+  return { summary: at('summary'), memoir: at('memoir') }
 }
 
 // What each kind can be given. Only tool calls and skills have a stub.
@@ -102,13 +105,14 @@ export function parsePolicy(v: unknown): Policy {
       if (!isObject(value)) throw new Error('policy: conversation_shaver_rules is not rule lists by kind')
       for (const [kind, rules] of Object.entries(value)) {
         if (kind === 'user_and_assistant_text') {
-          if (!isObject(rules)) throw new Error('policy: user_and_assistant_text is not an object of token counts')
-          for (const [k, n] of Object.entries(rules)) {
-            if (k !== 'summary_threshold_tokens' && k !== 'memoir_threshold_tokens') throw new Error(`policy: unknown user_and_assistant_text key ${k}`)
-            if (n !== 'never' && (!Number.isInteger(n) || (n as number) <= 0)) throw new Error(`policy: ${k} is not a positive token count or "never"`)
+          if (!Array.isArray(rules)) throw new Error('policy: user_and_assistant_text is not a list of rules')
+          for (const r of rules) {
+            const after = afterOf(r)
+            if (!after || after.on !== 'token' || after.wait <= 0 || Object.keys(r).length !== 2 || !['summary', 'memoir'].includes(r.action))
+              throw new Error(`policy: bad user_and_assistant_text rule ${JSON.stringify(r)}; it's a summary or memoir, eligible after a token count`)
           }
-          for (const k of ['summary_threshold_tokens', 'memoir_threshold_tokens'])
-            if (!(k in rules)) throw new Error(`policy: user_and_assistant_text needs ${k} (a token count, or "never")`)
+          for (const action of ['summary', 'memoir'])
+            if (rules.filter((r) => r.action === action).length > 1) throw new Error(`policy: user_and_assistant_text has more than one ${action} rule`)
           continue
         }
         if (!Object.hasOwn(KEYS, kind)) throw new Error(`policy: unknown part kind ${kind}`)
@@ -118,7 +122,7 @@ export function parsePolicy(v: unknown): Policy {
             throw new Error(`policy: bad ${kind} rule ${JSON.stringify(r)}`)
       }
       for (const k of [...Object.keys(KEYS), 'user_and_assistant_text'])
-        if (!(k in value)) throw new Error(`policy: conversation_shaver_rules needs ${k} (${k === 'user_and_assistant_text' ? 'its two thresholds' : '[] to trim none'})`)
+        if (!(k in value)) throw new Error(`policy: conversation_shaver_rules needs ${k} (${k === 'user_and_assistant_text' ? '[] for no summaries' : '[] to trim none'})`)
     } else if (key === 'tool_shaver_rules') {
       if (!isObject(value) || !Object.values(value).every(Array.isArray)) throw new Error('policy: tool_shaver_rules is not rule lists by harness')
       for (const r of Object.values(value).flat())
@@ -271,7 +275,8 @@ function spanOf(text: string, name: string): { key: number; value: number; end: 
 //   2026-11-22) and then `tool` and `tool:<kind>`, a key could be left out,
 //   and so could a threshold.
 //   Shim: keyedNow() writes them under the current keys, each kind with the
-//   rules it ran with, a kind left out as [] and a threshold as "never".
+//   rules it ran with, a kind left out as [], and thresholds left out as no
+//   summaries.
 //   Remove when: upgrading from before 2026-11-25 is no longer supported, and
 //   policies saved in logs from before then are no longer read (only Chris's
 //   logs from 2026-11-22 on have `tool:` keys).
@@ -280,33 +285,67 @@ function spanOf(text: string, name: string): { key: number; value: number; end: 
 //   Shim: upgraded() writes it as `eligible_after`, the same way.
 //   Remove when: upgrading from before 2026-11-23 is no longer supported, and
 //   policies saved in logs from before then are no longer read.
-// BACKCOMPAT(2026-10-25)
-//   Before: the default policy had no memoir_threshold_tokens, and its
-//   summary_threshold_tokens was 20000 until 2026-11-07.
-//   Shim: withMemoir() gives a policy file with a summary threshold but no
-//   memoir threshold the default's 15000, and a summary threshold of 20000
-//   becomes 15000 too, the same way. "never" keeps the memoir off.
-//   Remove when: upgrading from before 2026-10-25 is no longer supported.
-//   Only the file is changed: a policy saved in the logs is read as it ran.
+// BACKCOMPAT(2026-12-01)
+//   Before: user_and_assistant_text was an object of summary_threshold_tokens
+//   and memoir_threshold_tokens, each a token count or "never". And defaults
+//   changed that files made from older defaults still lack: the memoir (15000
+//   tokens, from 2026-10-25), a summary threshold of 15000 (20000 until
+//   2026-11-07), and dropping reasoning once 20000 tokens of newer reasoning
+//   follow it (from 2026-11-04).
+//   Shim: listed() writes the thresholds as summary and memoir rules, the same
+//   way, a policy saved in the logs too. caughtUp() catches up a policy file
+//   with the object, once, as it's rewritten: a summary threshold without a
+//   memoir threshold gets the memoir; a summary threshold of 20000 with the
+//   memoir's 15000 becomes 15000; and reasoning dropped only at the end of a
+//   turn is also dropped after 20000 tokens. A policy saved in the logs is
+//   read as it ran, without the catch-up.
+//   Remove when: upgrading from before 2026-12-01 is no longer supported, and
+//   policies saved in logs from before then are no longer read.
 // A policy in the current form, as a policy saved in the logs is read.
 export function policyNow(v: unknown): Policy {
   if (!isObject(v)) return parsePolicy(v)
   const upgrade = upgraded(v)
-  return parsePolicy(keyedNow(upgrade ?? v, !!upgrade) ?? upgrade ?? v)
+  const keyed = keyedNow(upgrade ?? v, !!upgrade) ?? upgrade ?? v
+  return parsePolicy(listed(keyed) ?? keyed)
 }
 
-// A policy with summaries but no memoir threshold given the default's, or
-// none if it has a memoir threshold or no summaries.
-function withMemoir(v: Record<string, unknown>): Record<string, unknown> | undefined {
+// A policy's text thresholds as rules, or none if they are rules already. A
+// token count is a rule; "never" or none is no rule.
+function listed(v: Record<string, unknown>): Record<string, unknown> | undefined {
   const conv = v.conversation_shaver_rules
   const text = isObject(conv) ? conv.user_and_assistant_text : undefined
-  if (!isObject(text) || typeof text.summary_threshold_tokens !== 'number' || 'memoir_threshold_tokens' in text) return undefined
-  const summary = text.summary_threshold_tokens === 20000 ? 15000 : text.summary_threshold_tokens
-  return { ...v, conversation_shaver_rules: { ...conv, user_and_assistant_text: { ...text, summary_threshold_tokens: summary, memoir_threshold_tokens: 15000 } } }
+  if (!isObject(text)) return undefined
+  for (const k of Object.keys(text))
+    if (k !== 'summary_threshold_tokens' && k !== 'memoir_threshold_tokens') throw new Error(`policy: unknown user_and_assistant_text key ${k}`)
+  const rule = (action: TextRule['action'], n: unknown) => (n === undefined || n === 'never' ? [] : [{ action, eligible_after: `${n} tokens` }])
+  return { ...v, conversation_shaver_rules: { ...conv, user_and_assistant_text: [...rule('summary', text.summary_threshold_tokens), ...rule('memoir', text.memoir_threshold_tokens)] } }
 }
 
-// A policy's part rules under their current keys, with every key and both
-// thresholds, or none if they have their current keys. `older`: the policy
+// A policy file with the text thresholds' object caught up with the defaults
+// it was made before (the shim above), or none if it has rules already or
+// nothing to catch up. Its reasoning is caught up only if it was the default's
+// before then, dropped at the end of a turn and no other way.
+function caughtUp(v: Record<string, unknown>): Record<string, unknown> | undefined {
+  const conv = isObject(v.conversation_shaver_rules) ? v.conversation_shaver_rules : {}
+  if (Array.isArray(conv.user_and_assistant_text)) return undefined
+  const text = isObject(conv.user_and_assistant_text) ? conv.user_and_assistant_text : undefined
+  const memoir = text && !('memoir_threshold_tokens' in text) && typeof text.summary_threshold_tokens === 'number' ? 15000 : text?.memoir_threshold_tokens
+  const summary = text?.summary_threshold_tokens === 20000 && memoir === 15000 ? 15000 : text?.summary_threshold_tokens
+  const r = Array.isArray(conv.reasoning) && conv.reasoning.length === 1 ? conv.reasoning[0] : undefined
+  const turnEnd = isObject(r) && r.action === 'drop' && afterOf(r as Rule)?.on === 'turn' && afterOf(r as Rule)?.wait === 0
+  if (memoir === text?.memoir_threshold_tokens && summary === text?.summary_threshold_tokens && !turnEnd) return undefined
+  return {
+    ...v,
+    conversation_shaver_rules: {
+      ...conv,
+      ...(turnEnd && { reasoning: [r, { action: 'drop', eligible_after: '20000 tokens' }] }),
+      ...(text && { user_and_assistant_text: { ...text, ...(summary !== undefined && { summary_threshold_tokens: summary }), ...(memoir !== undefined && { memoir_threshold_tokens: memoir }) } }),
+    },
+  }
+}
+
+// A policy's part rules under their current keys, with every key, or none if
+// they have their current keys. `older`: the policy
 // was in an older form (upgraded), so even without an older key it ran with
 // every kind it left out untrimmed. Each kind gets the rules it ran with: up
 // to 2026-11-22 `tool` ruled every tool call but skills (`skill`) and tool
@@ -326,7 +365,6 @@ function keyedNow(v: Record<string, unknown>, older: boolean): Record<string, un
   const rules = (k: string) => (Array.isArray(conv[k]) ? (conv[k] as Rule[]) : undefined)
   const tool = rules('tool')
   const fallback = Object.keys(conv).some((k) => k.startsWith('tool:'))
-  const text = isObject(conv.user_and_assistant_text) ? conv.user_and_assistant_text : {}
   const rest = Object.fromEntries(Object.entries(conv).filter(([k]) => !isOlderKey(k) && k !== 'user_and_assistant_text'))
   return {
     ...v,
@@ -340,7 +378,7 @@ function keyedNow(v: Record<string, unknown>, older: boolean): Record<string, un
       other_tool_calls: tool ?? [],
       reasoning: rules('reasoning') ?? [],
       ...rest,
-      user_and_assistant_text: { summary_threshold_tokens: text.summary_threshold_tokens ?? 'never', memoir_threshold_tokens: text.memoir_threshold_tokens ?? 'never' },
+      user_and_assistant_text: conv.user_and_assistant_text ?? [],
     },
   }
 }
@@ -348,9 +386,11 @@ function keyedNow(v: Record<string, unknown>, older: boolean): Record<string, un
 export function loadPolicy(file: string): Policy | undefined {
   if (!existsSync(file)) return undefined
   const v = JSON.parse(readFileSync(file, 'utf8'))
-  const upgrade = isObject(v) ? upgraded(v) : undefined
-  const memoir = isObject(v) ? withMemoir(upgrade ?? v) : undefined
-  const now = isObject(v) ? (keyedNow(memoir ?? upgrade ?? v, !!upgrade) ?? memoir ?? upgrade) : undefined
+  if (!isObject(v)) return parsePolicy(v)
+  const upgrade = upgraded(v)
+  const caught = caughtUp(upgrade ?? v)
+  const keyed = keyedNow(caught ?? upgrade ?? v, !!upgrade) ?? caught ?? upgrade
+  const now = listed(keyed ?? v) ?? keyed
   if (!now) return parsePolicy(v)
   const policy = parsePolicy(now)
   copyFileSync(file, `${file}.old`)

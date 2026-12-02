@@ -42,7 +42,7 @@ const POLICY = {
     tool: [{ action: 'drop', eligible_after: '2 requests' }],
     'tool:skill': [{ action: 'drop', eligible_after: '0 turns' }],
     reasoning: [{ action: 'drop', eligible_after: '0 turns' }],
-    user_and_assistant_text: { summary_threshold_tokens: 1e9, memoir_threshold_tokens: 1e9 },
+    user_and_assistant_text: [{ action: 'summary', eligible_after: '1000000000 tokens' }, { action: 'memoir', eligible_after: '1000000000 tokens' }],
   },
   tool_shaver_rules: { claude: [] },
   skill_shaver_rules: [],

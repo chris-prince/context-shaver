@@ -95,7 +95,7 @@ const root = path.join(import.meta.dirname, '..')
 // summary records are applied, when the oldest are merged into the memoir,
 // and the forced trim before compaction.
 type Rules = { rules: PartRules; summaryAt?: number; memoirAt?: number; forcing?: { proximity: number; saves: number } }
-const rulesOf = (p: Policy): Rules => ({ rules: p.conversation_shaver_rules ?? {}, summaryAt: textRules(p).summary_threshold_tokens, memoirAt: textRules(p).memoir_threshold_tokens, forcing: forcedTrimOf(p) })
+const rulesOf = (p: Policy): Rules => ({ rules: p.conversation_shaver_rules ?? {}, summaryAt: textRules(p).summary, memoirAt: textRules(p).memoir, forcing: forcedTrimOf(p) })
 // How many of `chain`'s oldest records the memoir holds, as the proxy works
 // it out on each record's arrival (server.ts, after a summary).
 const mergedIn = (chain: readonly Summary[], memoirAt?: number) => (memoirAt ? chain.reduce((m, _, k) => mergedOf(chain.slice(0, k + 1), m, memoirAt), 0) : 0)

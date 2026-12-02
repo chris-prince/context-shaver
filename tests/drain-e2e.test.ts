@@ -78,7 +78,7 @@ test('a request whose client left while draining is journaled before the proxy e
   const dir = mkdtempSync(path.join(tmpdir(), 'drain-'))
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify({
-    conversation_shaver_rules: { user_and_assistant_text: { summary_threshold_tokens: 1e9, memoir_threshold_tokens: 1e9 } },
+    conversation_shaver_rules: { user_and_assistant_text: [{ action: 'summary', eligible_after: '1000000000 tokens' }, { action: 'memoir', eligible_after: '1000000000 tokens' }] },
     tool_shaver_rules: { claude: [] },
     skill_shaver_rules: [],
   }))
@@ -137,7 +137,7 @@ test('a drain starts no summary fork, and says so in the request line', async (t
   const dir = mkdtempSync(path.join(tmpdir(), 'drain-'))
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify({
-    conversation_shaver_rules: { user_and_assistant_text: { summary_threshold_tokens: 10, memoir_threshold_tokens: 1e9 } },
+    conversation_shaver_rules: { user_and_assistant_text: [{ action: 'summary', eligible_after: '10 tokens' }, { action: 'memoir', eligible_after: '1000000000 tokens' }] },
     tool_shaver_rules: { claude: [] },
     skill_shaver_rules: [],
   }))

@@ -22,7 +22,7 @@ export type Model = {
   // Seconds an entry lasts unread, where the request's breakpoints don't say.
   ttl?: number
   // Tokens of earlier turns that start a summary fork, in place of the policy's
-  // summary_threshold_tokens; the policy still decides whether there are any.
+  // `summary` rule; the policy still decides whether there are any.
   summaryThreshold?: number
   // How the client compacts the conversation by itself, which the cost
   // without the shaver counts (cost.ts): past `at` tokens of prompt, a request

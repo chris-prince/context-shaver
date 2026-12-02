@@ -50,7 +50,7 @@ async function upstream(): Promise<{ url: string; close(): void; asked: any[][] 
 
 
 const POLICY = {
-  conversation_shaver_rules: { user_and_assistant_text: { summary_threshold_tokens: 10, memoir_threshold_tokens: 1e9 } },
+  conversation_shaver_rules: { user_and_assistant_text: [{ action: 'summary', eligible_after: '10 tokens' }, { action: 'memoir', eligible_after: '1000000000 tokens' }] },
   tool_shaver_rules: { claude: [] },
   skill_shaver_rules: [],
 }

@@ -86,7 +86,7 @@ const loaded = passthrough ? undefined : loadPolicy(a.policy)
 if (!loaded && !passthrough) console.error(`shaver: no policy at ${a.policy}, so requests pass through untrimmed`)
 const policy = loaded ?? {}
 const conversationRules = policy.conversation_shaver_rules ?? {}
-const { summary_threshold_tokens: summaryAt, memoir_threshold_tokens: memoirAt } = textRules(policy)
+const { summary: summaryAt, memoir: memoirAt } = textRules(policy)
 const ttlMs = Number(a['cache-ttl-seconds']) * 1000
 const stateDir = path.join(a.dir, 'state')
 const logRoot = path.join(a.dir, LOG_DIR)

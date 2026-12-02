@@ -15,8 +15,13 @@ const long = 'x'.repeat(5000)
 type Rules = NonNullable<PartRules['other_tool_calls']>
 // `rs` for every kind of tool call but skills and tool searches.
 const allCalls = (rs: Rules): PartRules => ({ file_read_calls: rs, file_edit_calls: rs, shell_calls: rs, web_calls: rs, other_tool_calls: rs })
-// Part rules listing every key, untrimmed and without thresholds but for `over`.
-const full = (over: object = {}) => ({ ...allCalls([]), skill_calls: [], tool_search_calls: [], reasoning: [], user_and_assistant_text: { summary_threshold_tokens: 'never', memoir_threshold_tokens: 'never' }, ...over })
+// Part rules listing every key, untrimmed and without summaries but for `over`.
+const full = (over: object = {}) => ({ ...allCalls([]), skill_calls: [], tool_search_calls: [], reasoning: [], user_and_assistant_text: [], ...over })
+// Summary and memoir rules at these token counts, either left out if none.
+const textAt = (summary?: number, memoir?: number) => [
+  ...(summary ? [{ action: 'summary', eligible_after: `${summary} tokens` }] : []),
+  ...(memoir ? [{ action: 'memoir', eligible_after: `${memoir} tokens` }] : []),
+]
 const stubAll: PartRules = { ...allCalls([{ action: 'stub', eligible_after: '0 requests' }]), reasoning: [{ action: 'drop', eligible_after: '0 turns' }] }
 const dropAll: PartRules = { ...allCalls([{ action: 'drop', eligible_after: '0 requests' }]), reasoning: [{ action: 'drop', eligible_after: '0 turns' }] }
 const policy = parsePolicy(JSON.parse(readFileSync(new URL('../policy.default.json', import.meta.url), 'utf8')))
@@ -122,20 +127,25 @@ test('a policy file is checked', () => {
   const parts = (v: object) => ({ conversation_shaver_rules: Array.isArray(v) ? v : full(v) })
   const tools = (v: unknown) => ({ ...parts({}), tool_shaver_rules: v })
   const skills = (v: unknown) => ({ ...parts({}), skill_shaver_rules: v })
-  const text = (t: object) => parts({ user_and_assistant_text: { summary_threshold_tokens: 'never', memoir_threshold_tokens: 'never', ...t } })
+  const text = (...rs: object[]) => parts({ user_and_assistant_text: rs })
   const rule = (r: object) => parts({ shell_calls: [r] })
-  for (const bad of [[], { tools: [] }, parts([]), parts({ shell_calls: {} }), parts({ tools: [] }), parts({ tool: [] }), parts({ 'tool:command': [] }), tools('x'), tools({ claude: {} }), tools({ claude: [{ name: 'x' }] }), tools({ codex: [{ name: 'x', defer: true }] }), tools({ codex: [{ name: 'x', action: 'stub' }] }), tools({ codex: [{ name: 'x', action: 'keep', defer: true }] }), text({ summary_threshold_tokens: 0 }), text({ summary_threshold_tokens: '20k' }), text({ memoir_threshold_tokens: 0 }), text({ other: 1 }), rule({ action: 'stub', eligible_after: '-1 request' }), rule({ action: 'stub', eligible_after: '1 step' }), rule({ action: 'stub', eligible_after: '1request' }), rule({ after: 1, action: 'stub' }), rule({ eligible_after: '1 turn', wait: 1, action: 'stub' }), rule({ on: 'step', wait: 1, action: 'stub' }), parts({ reasoning: [{ action: 'stub', eligible_after: '0 turns' }] }), skills({}), skills([{ name: 'x', action: 'stub' }]), skills([{ name: 'x', action: 'drop', sentences: 1 }]), skills([{ action: 'keep' }]), skills([{ match: 'x', action: 'keep' }]), skills([{ name: 'x', action: 'stub', text: 'a line' }]), skills([{ name: 'x', action: 'stub', text: 'a line', replaces: 'h', sentences: 1 }]), skills([{ name: 'x', action: 'drop', text: 'a line', replaces: 'h' }])])
+  // Text rules are a summary or memoir, eligible after a token count, one each;
+  // the thresholds' object is read only through the upgrade (policyNow).
+  const summary = { action: 'summary', eligible_after: '15000 tokens' }
+  for (const bad of [parts({ user_and_assistant_text: { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 } }), text({ action: 'drop', eligible_after: '1 token' }), text({ action: 'summary', eligible_after: '0 tokens' }), text({ action: 'summary', eligible_after: '2 turns' }), text({ action: 'memoir', eligible_after: '20k tokens' }), text({ ...summary, wait: 1 }), text(summary, summary)])
+    assert.throws(() => parsePolicy(bad), JSON.stringify(bad))
+  assert.doesNotThrow(() => parsePolicy(text(summary, { action: 'memoir', eligible_after: '1 token' })))
+  for (const bad of [[], { tools: [] }, parts([]), parts({ shell_calls: {} }), parts({ tools: [] }), parts({ tool: [] }), parts({ 'tool:command': [] }), tools('x'), tools({ claude: {} }), tools({ claude: [{ name: 'x' }] }), tools({ codex: [{ name: 'x', defer: true }] }), tools({ codex: [{ name: 'x', action: 'stub' }] }), tools({ codex: [{ name: 'x', action: 'keep', defer: true }] }), rule({ action: 'stub', eligible_after: '-1 request' }), rule({ action: 'stub', eligible_after: '1 step' }), rule({ action: 'stub', eligible_after: '1request' }), rule({ after: 1, action: 'stub' }), rule({ eligible_after: '1 turn', wait: 1, action: 'stub' }), rule({ on: 'step', wait: 1, action: 'stub' }), parts({ reasoning: [{ action: 'stub', eligible_after: '0 turns' }] }), skills({}), skills([{ name: 'x', action: 'stub' }]), skills([{ name: 'x', action: 'drop', sentences: 1 }]), skills([{ action: 'keep' }]), skills([{ match: 'x', action: 'keep' }]), skills([{ name: 'x', action: 'stub', text: 'a line' }]), skills([{ name: 'x', action: 'stub', text: 'a line', replaces: 'h', sentences: 1 }]), skills([{ name: 'x', action: 'drop', text: 'a line', replaces: 'h' }])])
     assert.throws(() => parsePolicy(bad), JSON.stringify(bad))
   assert.doesNotThrow(() => parsePolicy(parts({})))
   assert.doesNotThrow(() => parsePolicy(skills([{ name: 'x', action: 'stub', text: 'a line', replaces: 'h' }])))
   assert.doesNotThrow(() => parsePolicy(tools({ claude: [{ name: 'x', action: 'defer' }], codex: [] })))
-  // Every key is listed, [] for a kind not trimmed, and both thresholds.
+  // Every key is listed, [] for a kind not trimmed or no summaries.
   assert.throws(() => parsePolicy({}), /conversation_shaver_rules is missing/)
   const { reasoning: _, ...noReasoning } = full()
   assert.throws(() => parsePolicy({ conversation_shaver_rules: noReasoning }), /needs reasoning \(\[\] to trim none\)/)
   const { user_and_assistant_text: __, ...noText } = full()
-  assert.throws(() => parsePolicy({ conversation_shaver_rules: noText }), /needs user_and_assistant_text/)
-  assert.throws(() => parsePolicy(parts({ user_and_assistant_text: { summary_threshold_tokens: 15000 } })), /needs memoir_threshold_tokens/)
+  assert.throws(() => parsePolicy({ conversation_shaver_rules: noText }), /needs user_and_assistant_text \(\[\] for no summaries\)/)
   const forced = (v: unknown) => ({ ...parts({}), force_trim_before_autocompact: v })
   for (const bad of [true, 20_000, '0 tokens', '20000', '20k tokens', '1.5 tokens', '-1 tokens', '10%']) {
     assert.throws(() => parsePolicy(forced({ on_proximity_to_autocompact: bad })), JSON.stringify(bad))
@@ -173,14 +183,14 @@ test('part rules under older keys are put under the current ones, each kind with
   const text = { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 }
   // To 2026-11-22: `tool` for every tool call but skills and tool searches, and
   // a kind without a key, or a threshold left out, untrimmed.
-  assert.deepEqual(now({ tool: t, skill: s, tool_search: q, reasoning: r, user_and_assistant_text: text }), full({ ...allCalls(t), skill_calls: s, tool_search_calls: q, reasoning: r, user_and_assistant_text: text }))
-  assert.deepEqual(now({ tool: stubbing, user_and_assistant_text: { summary_threshold_tokens: 15000 } }), full({ ...allCalls(stubbing), user_and_assistant_text: { summary_threshold_tokens: 15000, memoir_threshold_tokens: 'never' } }))
+  assert.deepEqual(now({ tool: t, skill: s, tool_search: q, reasoning: r, user_and_assistant_text: text }), full({ ...allCalls(t), skill_calls: s, tool_search_calls: q, reasoning: r, user_and_assistant_text: textAt(15000, 15000) }))
+  assert.deepEqual(now({ tool: stubbing, user_and_assistant_text: { summary_threshold_tokens: 15000 } }), full({ ...allCalls(stubbing), user_and_assistant_text: textAt(15000) }))
   // From then: `tool:<kind>`, and a kind of tool call without its own key
   // given the `tool` rules it could be (a tool search, only its drops).
   assert.deepEqual(now({ tool: stubbing, 'tool:file_read': s, 'tool:command': q }), full({ ...allCalls(stubbing), file_read_calls: s, shell_calls: q, skill_calls: stubbing, tool_search_calls: t }))
   assert.deepEqual(now({ tool: t, 'tool:skill': [], 'tool:tool_search': q, 'tool:file_search': s }), full({ ...allCalls(t), tool_search_calls: q }))
   // With no tool-call key at all, as with only thresholds, nothing was trimmed.
-  assert.deepEqual(now({ user_and_assistant_text: text }), full({ user_and_assistant_text: text }))
+  assert.deepEqual(now({ user_and_assistant_text: text }), full({ user_and_assistant_text: textAt(15000, 15000) }))
   assert.deepEqual(now({ reasoning: r }), full({ reasoning: r }))
   // In the current form, the policy is as it was, and a key left out is an error.
   assert.deepEqual(now(full({ shell_calls: t })), full({ shell_calls: t }))
@@ -210,43 +220,60 @@ test('loading a policy in an older form rewrites the file in the current one, ke
   const older = '{"tool":[{"on":"step","wait":4,"action":"drop"}],"tool_list":{"claude":[{"name":"*","defer":true}]},"summary_threshold_tokens":20000}'
   writeFileSync(file, older)
   const loaded = loadPolicy(file)
-  assert.deepEqual(loaded, { conversation_shaver_rules: full({ ...allCalls([{ action: 'drop', eligible_after: '4 requests' }]), user_and_assistant_text: { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 } }), tool_shaver_rules: { claude: [{ name: '*', action: 'defer' }] } })
+  assert.deepEqual(loaded, { conversation_shaver_rules: full({ ...allCalls([{ action: 'drop', eligible_after: '4 requests' }]), user_and_assistant_text: textAt(15000, 15000) }), tool_shaver_rules: { claude: [{ name: '*', action: 'defer' }] } })
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), loaded)
   assert.equal(readFileSync(`${file}.old`, 'utf8'), older)
   assert.deepEqual(loadPolicy(file), loaded)
 })
 
-test('a policy file with summaries but no memoir threshold gets the default 15000, and a summary threshold of 20000 becomes 15000; only the file, not a logged policy', () => {
+test('a policy file with the thresholds object is rewritten with rules, caught up once with the defaults made since; a logged policy is only rewritten', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
   const file = path.join(dir, 'policy.json')
-  const text = (t: object) => ({ conversation_shaver_rules: full({ shell_calls: [{ action: 'drop', eligible_after: '4 requests' }], user_and_assistant_text: t }) })
+  const turnEnd = [{ action: 'drop', eligible_after: '0 turns' }]
+  const caughtUp = [...turnEnd, { action: 'drop', eligible_after: '20000 tokens' }]
+  const policyOf = (text: unknown, reasoning: object[] = []) => ({ conversation_shaver_rules: full({ shell_calls: [{ action: 'drop', eligible_after: '4 requests' }], reasoning, user_and_assistant_text: text }) })
   const load = (v: object) => (rmSync(`${file}.old`, { force: true }), writeFileSync(file, JSON.stringify(v)), loadPolicy(file))
   for (const [had, now] of [
-    [{ summary_threshold_tokens: 20000 }, { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 }],
-    [{ summary_threshold_tokens: 12000 }, { summary_threshold_tokens: 12000, memoir_threshold_tokens: 15000 }],
-  ]) {
-    assert.deepEqual(load(text(had)), text(now))
-    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), text(now))
-    assert.deepEqual(JSON.parse(readFileSync(`${file}.old`, 'utf8')), text(had))
+    // No memoir threshold: the default's, and a summary threshold of 20000
+    // the default's 15000 (the shim from 2026-10-25).
+    [{ summary_threshold_tokens: 20000 }, textAt(15000, 15000)],
+    [{ summary_threshold_tokens: 12000 }, textAt(12000, 15000)],
+    // The default from 2026-10-25 to 2026-11-07.
+    [{ summary_threshold_tokens: 20000, memoir_threshold_tokens: 15000 }, textAt(15000, 15000)],
+    // Set apart from the defaults, or off: only rewritten.
+    [{ summary_threshold_tokens: 20000, memoir_threshold_tokens: 9000 }, textAt(20000, 9000)],
+    [{ summary_threshold_tokens: 20000, memoir_threshold_tokens: 'never' }, textAt(20000)],
+    [{ summary_threshold_tokens: 'never', memoir_threshold_tokens: 'never' }, []],
+    [{}, []],
+  ] as const) {
+    assert.deepEqual(load(policyOf(had)), policyOf(now))
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), policyOf(now))
+    assert.deepEqual(JSON.parse(readFileSync(`${file}.old`, 'utf8')), policyOf(had))
   }
-  // A memoir threshold, "never" included: the file is left as it is.
-  for (const t of [{ summary_threshold_tokens: 20000, memoir_threshold_tokens: 'never' }, { summary_threshold_tokens: 20000, memoir_threshold_tokens: 9000 }, { summary_threshold_tokens: 'never', memoir_threshold_tokens: 'never' }]) {
-    assert.deepEqual(load(text(t)), text(t))
-    assert.equal(existsSync(`${file}.old`), false)
-  }
-  // Under the current keys, a threshold left out is an error.
-  for (const t of [{ summary_threshold_tokens: 'never' }, {}]) assert.throws(() => load(text(t)), /needs memoir_threshold_tokens|needs summary_threshold_tokens/)
-  // A policy saved in the logs is read as it ran: under its older keys, a
-  // memoir threshold left out was off.
-  const logged = { conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '4 requests' }], user_and_assistant_text: { summary_threshold_tokens: 20000 } } }
-  assert.deepEqual(policyNow(logged).conversation_shaver_rules!.user_and_assistant_text, { summary_threshold_tokens: 20000, memoir_threshold_tokens: 'never' })
+  // Reasoning dropped only at the end of a turn, the default before
+  // 2026-11-04, is also dropped after 20000 tokens; other reasoning rules stay.
+  const text = { summary_threshold_tokens: 15000, memoir_threshold_tokens: 15000 }
+  assert.deepEqual(load(policyOf(text, turnEnd)), policyOf(textAt(15000, 15000), caughtUp))
+  assert.deepEqual(load(policyOf(text, [{ action: 'drop', eligible_after: '0 turn' }])).conversation_shaver_rules!.reasoning, [{ action: 'drop', eligible_after: '0 turn' }, caughtUp[1]])
+  for (const reasoning of [[], [{ action: 'drop', eligible_after: '1 turn' }], [...turnEnd, { action: 'drop', eligible_after: '5000 tokens' }]])
+    assert.deepEqual(load(policyOf(text, reasoning)), policyOf(textAt(15000, 15000), reasoning))
+  // Once only: with rules, the file is the user's. The token rule taken out
+  // stays out, and the file isn't rewritten.
+  assert.deepEqual(load(policyOf(textAt(15000, 15000), turnEnd)), policyOf(textAt(15000, 15000), turnEnd))
+  assert.equal(existsSync(`${file}.old`), false)
+  // A policy saved in the logs is read as it ran: rewritten, not caught up.
+  const logged = { conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '4 requests' }], reasoning: turnEnd, user_and_assistant_text: { summary_threshold_tokens: 20000, memoir_threshold_tokens: 15000 } } }
+  assert.deepEqual(policyNow(logged).conversation_shaver_rules!.user_and_assistant_text, textAt(20000, 15000))
+  assert.deepEqual(policyNow(logged).conversation_shaver_rules!.reasoning, turnEnd)
+  assert.throws(() => policyNow({ conversation_shaver_rules: { tool: [], user_and_assistant_text: { summary_threshold_tokens: 'off' } } }), /bad user_and_assistant_text rule/)
+  assert.throws(() => policyNow({ conversation_shaver_rules: { tool: [], user_and_assistant_text: { other: 1 } } }), /unknown user_and_assistant_text key other/)
 })
 
-test('"never" turns either threshold off', () => {
-  const text = (t: object) => parsePolicy({ conversation_shaver_rules: { ...full(), user_and_assistant_text: { summary_threshold_tokens: 'never', memoir_threshold_tokens: 'never', ...t } } })
-  assert.deepEqual(textRules(text({})), { summary_threshold_tokens: undefined, memoir_threshold_tokens: undefined })
-  assert.deepEqual(textRules(text({ summary_threshold_tokens: 15000, memoir_threshold_tokens: 'never' })), { summary_threshold_tokens: 15000, memoir_threshold_tokens: undefined })
-  for (const bad of ['Never', 'off', '15000', 0, -1, 1.5]) assert.throws(() => text({ memoir_threshold_tokens: bad }), /positive token count or "never"/)
+test('summary and memoir rules give their token counts, none without a rule', () => {
+  const text = (rs: object[]) => parsePolicy({ conversation_shaver_rules: full({ user_and_assistant_text: rs }) })
+  assert.deepEqual(textRules(text([])), { summary: undefined, memoir: undefined })
+  assert.deepEqual(textRules(text(textAt(15000))), { summary: 15000, memoir: undefined })
+  assert.deepEqual(textRules(text([...textAt(undefined, 9000), ...textAt(12000)])), { summary: 12000, memoir: 9000 })
 })
 
 test('a rewritten policy reads back every setting as it was, plain values included', () => {

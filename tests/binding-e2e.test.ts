@@ -72,7 +72,7 @@ async function proxy(up: string, on: boolean): Promise<Proxy> {
   writeFileSync(
     policy,
     JSON.stringify({
-      conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '1 request' }], user_and_assistant_text: { summary_threshold_tokens: 10_000_000, memoir_threshold_tokens: 10_000_000 } },
+      conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '1 request' }], user_and_assistant_text: [{ action: 'summary', eligible_after: '10000000 tokens' }, { action: 'memoir', eligible_after: '10000000 tokens' }] },
       tool_shaver_rules: { claude: [] },
       skill_shaver_rules: [],
     }),

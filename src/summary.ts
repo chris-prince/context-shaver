@@ -1,16 +1,16 @@
 // Heavy compaction: a conversation's early turns replaced with a record of
 // their memorable events (local/notes.md, "Heavy compaction").
 //
-// Making a record is kept apart from applying it. Once a request leaves
-// `summary_threshold_tokens` (policy.ts) uncovered, the proxy sends a summary
-// fork of it after it is answered: the same request with instructions appended,
+// Making a record is kept apart from applying it. Once a request leaves the
+// tokens of the policy's `summary` rule uncovered (policy.ts), the proxy sends
+// a summary fork of it after it is answered: the same request with instructions appended,
 // which reads its cache entry and pays only for the instructions and the
 // record. A record covers only complete arcs, so it ends where some turn
 // starts, and the next summary fork asks from there on. Records are applied
 // when the cache is cold, when everything is written anyway, and every request
 // after sends the same.
 //
-// Once the records hold more than `memoir_threshold_tokens`, the oldest are
+// Once the records hold more than the `memoir` rule's tokens, the oldest are
 // merged into the memoir: their arcs' titles by date, one line each.
 
 import { blocks, isPrompt, MEMOIR_FOOT, MEMOIR_HEAD, SUMMARY_HEAD, type ApiMsg, type Block } from './items.ts'

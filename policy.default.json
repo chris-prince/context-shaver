@@ -31,7 +31,10 @@
       { "action": "drop", "eligible_after": "0 turns" },
       { "action": "drop", "eligible_after": "20000 tokens" }
     ],
-    "user_and_assistant_text": { "summary_threshold_tokens": 15000, "memoir_threshold_tokens": 15000 }
+    "user_and_assistant_text": [
+      { "action": "summary", "eligible_after": "15000 tokens" },
+      { "action": "memoir", "eligible_after": "15000 tokens" }
+    ]
   },
   "tool_shaver_rules": {
     "claude": []
