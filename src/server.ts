@@ -593,8 +593,8 @@ function policyText(): string {
     try {
       const now = layeredPolicy(repo)
       if (!now) return `Shaver policy files not found, should be at ${policyFileOf(repo, 'local')} and ${policyFileOf(repo, 'stock')}`
-      const files = POLICY_LAYERS.filter((l) => existsSync(policyFileOf(repo, l))).map((l) => `[${l[0].toUpperCase()}] ${policyFileOf(repo, l)}`)
-      return 'Shaver policy in effect, each list from:\n' + files.join('\n') + '\n```json\n' + shownPolicy(now.policy, now.from) + '\n```'
+      const files = POLICY_LAYERS.filter((l) => existsSync(policyFileOf(repo, l))).map((l) => `[${l[0].toUpperCase()}] ${path.basename(policyFileOf(repo, l))}`)
+      return 'Computed shaver policy, prefixes indicate source:\n' + files.join('\n') + `\nAll from ${repo}` + '\n```json\n' + shownPolicy(now.policy, now.from) + '\n```'
     } catch (err) {
       return `Shaver policy files are invalid: ${(err as Error).message}`
     }
