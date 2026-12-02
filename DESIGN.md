@@ -28,7 +28,7 @@ off.
 The proxy can't see the window Claude Code compacts at, so it works the window
 out itself, and where the two differ, with the proxy's larger:
 
-1. `force_trim_before_autocompact` (server.ts) never fires: it waits for the
+1. `before_autocompact_rules` (server.ts) never fires: it waits for the
    prompt to come near the proxy's limit, and Claude Code compacts well before,
    so its compaction request reads the whole untrimmed prompt.
 2. shaver info's cost without the shaver (cost.ts) lets that prompt grow past
@@ -631,8 +631,8 @@ with the memoir at 15000, and reasoning dropped after 20000 tokens as well
 where it was dropped only at the end of a turn. A policy saved in the logs is
 rewritten the same way, without the catch-up, so it reads as it ran.
 
-`force_trim_before_autocompact` (top level, as `{ "on_proximity_to_autocompact":
-"20000 tokens", "if_trim_saves_at_least": "20000 tokens" }`, off without it)
+`before_autocompact_rules` (top level, as `[{ "action": "trim", "eligible_within":
+"20000 tokens", "if_saves_at_least": "20000 tokens" }]`, off as `[]` or without it)
 trades cost for the client's compaction never happening while the
 shaver can prevent it. A warm cache holds trims back until they pay, so a long session can reach the
 client's own compaction point with trims and records pending. That point is
@@ -655,11 +655,12 @@ the file. No keys or prompts go in it. Not yet seen: Claude Code's
 `--settings`, opencode's managed settings, what the harness's login shell
 sets after the launcher has run, the window a
 Codex custom provider gets, and an opencode provider's own gateway, which its
-launcher bypasses. A prompt within `on_proximity_to_autocompact` of that
+launcher bypasses. A prompt within `eligible_within` of that
 point, counted as `promptTokens` counts it, is sent as a cold cache would
 send it: every trim due and every record made, whatever the cache, if that
-saves at least `if_trim_saves_at_least`, which is the proximity when left
-out. As a trim leaves nothing due, the next one fires only once that much
+saves at least `if_saves_at_least`. A file with the older
+`force_trim_before_autocompact` object is rewritten as this rule on load, its
+saving the proximity where it left that out. As a trim leaves nothing due, the next one fires only once that much
 more has come due, however long the prompt stays near the point. 20000 suits
 a 200K window: a reply and its tool results have run to about that between
 requests (a 12.6K-token reply, logged). A 1M window wants more. Within one

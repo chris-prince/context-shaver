@@ -14,11 +14,11 @@ const cost = (without: number, actual: number): Cost => ({ without, actual, save
 const H = 'x-test-shaver'
 
 test("a policy's hash is of what it says, not its layout or its optimized lists", () => {
-  const p = { conversation_shaver_rules: { tool: [{ action: 'drop', after: '2 turns' }] }, force_trim_before_autocompact: true } as unknown as Policy
-  const reordered = { force_trim_before_autocompact: true, conversation_shaver_rules: { tool: [{ after: '2 turns', action: 'drop' }] } } as unknown as Policy
+  const p = { conversation_shaver_rules: { tool: [{ action: 'drop', after: '2 turns' }] }, before_autocompact_rules: true } as unknown as Policy
+  const reordered = { before_autocompact_rules: true, conversation_shaver_rules: { tool: [{ after: '2 turns', action: 'drop' }] } } as unknown as Policy
   assert.equal(policyHash(p), policyHash(reordered))
   assert.equal(policyHash(p), policyHash({ ...p, tool_shaver_rules: { claude: [{ tool: 'X', action: 'defer' }] }, skill_shaver_rules: [{ skill: 'y' }] } as unknown as Policy))
-  assert.notEqual(policyHash(p), policyHash({ ...p, force_trim_before_autocompact: false } as Policy))
+  assert.notEqual(policyHash(p), policyHash({ ...p, before_autocompact_rules: false } as Policy))
   assert.match(policyHash(p), /^[0-9a-f]{12}$/)
 })
 

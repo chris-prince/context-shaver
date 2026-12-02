@@ -146,19 +146,38 @@ test('a policy file is checked', () => {
   assert.throws(() => parsePolicy({ conversation_shaver_rules: noReasoning }), /needs reasoning \(\[\] to trim none\)/)
   const { user_and_assistant_text: __, ...noText } = full()
   assert.throws(() => parsePolicy({ conversation_shaver_rules: noText }), /needs user_and_assistant_text \(\[\] for no summaries\)/)
-  const forced = (v: unknown) => ({ ...parts({}), force_trim_before_autocompact: v })
+  const forced = (v: unknown) => ({ ...parts({}), before_autocompact_rules: v })
+  const trimRule = (within: unknown, saves: unknown) => ({ action: 'trim', eligible_within: within, if_saves_at_least: saves })
   for (const bad of [true, 20_000, '0 tokens', '20000', '20k tokens', '1.5 tokens', '-1 tokens', '10%']) {
-    assert.throws(() => parsePolicy(forced({ on_proximity_to_autocompact: bad })), JSON.stringify(bad))
-    assert.throws(() => parsePolicy(forced({ on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: bad })), JSON.stringify(bad))
+    assert.throws(() => parsePolicy(forced([trimRule(bad, '20000 tokens')])), JSON.stringify(bad))
+    assert.throws(() => parsePolicy(forced([trimRule('20000 tokens', bad)])), JSON.stringify(bad))
   }
-  for (const bad of ['20000 tokens', true, {}, { if_trim_saves_at_least: '1 token' }, { on_proximity_to_autocompact: '20000 tokens', margin: '1 token' }])
+  for (const bad of ['20000 tokens', true, {}, [{}], [{ action: 'trim', eligible_within: '20000 tokens' }], [{ ...trimRule('20000 tokens', '1 token'), action: 'drop' }], [{ ...trimRule('20000 tokens', '1 token'), margin: '1 token' }], [trimRule('20000 tokens', '1 token'), trimRule('5000 tokens', '1 token')]])
     assert.throws(() => parsePolicy(forced(bad)), JSON.stringify(bad))
-  assert.throws(() => parsePolicy({ ...parts({}), force_trim_before_autocompact_margin: '20000 tokens' }), /unknown key/)
-  assert.doesNotThrow(() => parsePolicy(forced({ on_proximity_to_autocompact: '20000 tokens' })))
-  assert.doesNotThrow(() => parsePolicy(forced({ on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '1 token' })))
-  assert.deepEqual(forcedTrimOf(forced({ on_proximity_to_autocompact: '20000 tokens' })), { proximity: 20_000, saves: 20_000 })
-  assert.deepEqual(forcedTrimOf(forced({ on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '1 token' })), { proximity: 20_000, saves: 1 })
+  assert.throws(() => parsePolicy({ ...parts({}), before_autocompact_rules_margin: '20000 tokens' }), /unknown key/)
+  assert.doesNotThrow(() => parsePolicy(forced([])))
+  assert.deepEqual(forcedTrimOf(forced([trimRule('20000 tokens', '1 token')])), { proximity: 20_000, saves: 1 })
+  assert.equal(forcedTrimOf(forced([])), undefined)
   assert.equal(forcedTrimOf({}), undefined)
+})
+
+test('an older force_trim_before_autocompact is read as the one before_autocompact_rules rule, in its place', () => {
+  const stock = JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'policy.stock.json'), 'utf8'))
+  const older = (f: object) => ({ force_trim_before_autocompact: f, ...stock })
+  const now = (saves: string) => [{ action: 'trim', eligible_within: '20000 tokens', if_saves_at_least: saves }]
+  // Its saving was the proximity when left out.
+  assert.deepEqual(policyNow(older({ on_proximity_to_autocompact: '20000 tokens' })).before_autocompact_rules, now('20000 tokens'))
+  assert.deepEqual(policyNow(older({ on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '1 token' })).before_autocompact_rules, now('1 token'))
+  // A file is rewritten so, keeping the key's place, the old text beside it.
+  const dir = mkdtempSync(path.join(tmpdir(), 'shaver-'))
+  const file = path.join(dir, 'policy.json')
+  writeFileSync(file, JSON.stringify(older({ on_proximity_to_autocompact: '20000 tokens' })))
+  loadPolicy(file)
+  const written = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(Object.keys(written)[0], 'before_autocompact_rules')
+  assert.deepEqual(written.before_autocompact_rules, now('20000 tokens'))
+  assert.ok(!('force_trim_before_autocompact' in written))
+  assert.ok('force_trim_before_autocompact' in JSON.parse(readFileSync(`${file}.old`, 'utf8')))
 })
 
 test('a policy in an older form is put in the current one, and one in the current form is left', () => {
@@ -281,7 +300,7 @@ test('a rewritten policy reads back every setting as it was, plain values includ
   const file = path.join(dir, 'policy.json')
   const now = {
     ...JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'policy.stock.json'), 'utf8')),
-    force_trim_before_autocompact: { on_proximity_to_autocompact: '20000 tokens', if_trim_saves_at_least: '20000 tokens' },
+    before_autocompact_rules: [{ action: 'trim', eligible_within: '20000 tokens', if_saves_at_least: '20000 tokens' }],
   }
   // The same rules under the keys before 2026-11-25.
   const c = now.conversation_shaver_rules

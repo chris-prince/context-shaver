@@ -57,14 +57,14 @@ export function noteRulesFor(p: PartRules, category: Category): Rule[] | undefin
 // lists to the model, first matching rule winning (skills.ts); `shaver
 // optimize` writes stubs into it. A file in an older form is put in this one
 // when loaded (upgraded).
-// `force_trim_before_autocompact`, as { "on_proximity_to_autocompact":
-// "20000 tokens", "if_trim_saves_at_least": "20000 tokens" }, has the proxy,
-// once the prompt comes within the first of the client's own compaction,
-// send it as a cold cache would, whatever the cache, if that saves at least
-// the second, which is the first when left out (server.ts, prepare); without
-// it, never.
-export type ForcedTrim = { on_proximity_to_autocompact: string; if_trim_saves_at_least?: string }
-export type Policy = { conversation_shaver_rules?: PartRules; tool_shaver_rules?: Record<string, ToolRule[]>; skill_shaver_rules?: SkillRule[]; force_trim_before_autocompact?: ForcedTrim }
+// `before_autocompact_rules`, at most one rule, as { "action": "trim",
+// "eligible_within": "20000 tokens", "if_saves_at_least": "20000 tokens" },
+// has the proxy, once the prompt comes within `eligible_within` of the
+// client's own compaction, send it as a cold cache would, whatever the cache,
+// if that saves at least `if_saves_at_least` (server.ts, prepare); with [] or
+// none, never.
+export type BeforeAutocompactRule = { action: 'trim'; eligible_within: string; if_saves_at_least: string }
+export type Policy = { conversation_shaver_rules?: PartRules; tool_shaver_rules?: Record<string, ToolRule[]>; skill_shaver_rules?: SkillRule[]; before_autocompact_rules?: BeforeAutocompactRule[] }
 
 const TOKENS = /^(\d+) tokens?$/
 const tokensOf = (v: unknown) => {
@@ -74,9 +74,8 @@ const tokensOf = (v: unknown) => {
 
 // The forced trim's proximity and least saving in tokens, if the policy sets one.
 export function forcedTrimOf(p: Policy): { proximity: number; saves: number } | undefined {
-  const f = p.force_trim_before_autocompact
-  const proximity = tokensOf(f?.on_proximity_to_autocompact)
-  return proximity ? { proximity, saves: tokensOf(f?.if_trim_saves_at_least) ?? proximity } : undefined
+  const r = p.before_autocompact_rules?.[0]
+  return r && { proximity: tokensOf(r.eligible_within)!, saves: tokensOf(r.if_saves_at_least)! }
 }
 
 // The policy's summary and memoir rules as token counts, if it has them.
@@ -135,12 +134,12 @@ export function parsePolicy(v: unknown): Policy {
       for (const r of value)
         if (typeof r?.name !== 'string' || !['keep', 'stub', 'drop'].includes(r.action) || (r.action === 'stub' ? !stub(r) : r.sentences !== undefined || r.text !== undefined || r.replaces !== undefined))
           throw new Error(`policy: bad skill rule ${JSON.stringify(r)}`)
-    } else if (key === 'force_trim_before_autocompact') {
-      if (!isObject(value)) throw new Error(`policy: ${key} is not an object`)
-      for (const [k, n] of Object.entries(value))
-        if (!['on_proximity_to_autocompact', 'if_trim_saves_at_least'].includes(k)) throw new Error(`policy: unknown key ${key}.${k}`)
-        else if (!tokensOf(n)) throw new Error(`policy: ${key}.${k} is not a count such as "20000 tokens"`)
-      if (value.on_proximity_to_autocompact === undefined) throw new Error(`policy: ${key} needs on_proximity_to_autocompact`)
+    } else if (key === 'before_autocompact_rules') {
+      if (!Array.isArray(value)) throw new Error(`policy: ${key} is not a list of rules`)
+      if (value.length > 1) throw new Error(`policy: ${key} has more than one rule`)
+      for (const r of value)
+        if (!isObject(r) || r.action !== 'trim' || Object.keys(r).length !== 3 || !tokensOf(r.eligible_within) || !tokensOf(r.if_saves_at_least))
+          throw new Error(`policy: bad ${key} rule ${JSON.stringify(r)}; it's { "action": "trim", "eligible_within": "N tokens", "if_saves_at_least": "N tokens" }`)
     } else throw new Error(`policy: unknown key ${key}`)
   }
   if (!('conversation_shaver_rules' in v)) throw new Error('policy: conversation_shaver_rules is missing')
@@ -299,19 +298,27 @@ function spanOf(text: string, name: string): { key: number; value: number; end: 
 //   Remove when: upgrading from before 2026-11-23 is no longer supported, and
 //   policies saved in logs from before then are no longer read.
 // BACKCOMPAT(2026-12-01)
-//   Before: user_and_assistant_text was an object of summary_threshold_tokens
-//   and memoir_threshold_tokens, each a token count or "never". And defaults
-//   changed that files made from older defaults still lack: the memoir (15000
-//   tokens, from 2026-10-25), a summary threshold of 15000 (20000 until
-//   2026-11-07), and dropping reasoning once 20000 tokens of newer reasoning
-//   follow it (from 2026-11-04).
-//   Shim: listed() writes the thresholds as summary and memoir rules, the same
-//   way, a policy saved in the logs too. caughtUp() catches up a policy file
-//   with the object, once, as it's rewritten: a summary threshold without a
-//   memoir threshold gets the memoir; a summary threshold of 20000 with the
-//   memoir's 15000 becomes 15000; and reasoning dropped only at the end of a
-//   turn is also dropped after 20000 tokens. A policy saved in the logs is
-//   read as it ran, without the catch-up.
+//   Before: up to c7bbb59 (2026-11-30), two policy values weren't rule lists.
+//   user_and_assistant_text was an object of summary_threshold_tokens and
+//   memoir_threshold_tokens, each a token count or "never", one left out
+//   being off. The forced trim was force_trim_before_autocompact, an object
+//   of on_proximity_to_autocompact and if_trim_saves_at_least, the saving
+//   being the proximity when left out. And defaults had changed that files
+//   made from older defaults still lacked: the memoir (15000 tokens, from
+//   2026-10-25), a summary threshold of 15000 (20000 until 2026-11-07), and
+//   dropping reasoning once 20000 tokens of newer reasoning follow it (from
+//   2026-11-04).
+//   Shim: ruledNow() writes both objects as rules, the same way, in a policy
+//   file and a policy saved in the logs alike: each threshold that is a token
+//   count as a summary or memoir rule; the forced trim as the one
+//   before_autocompact_rules rule, in its place, the saving written out.
+//   caughtUp() catches up a policy file with the text object, once, as it's
+//   rewritten: a summary threshold without a memoir threshold gets the
+//   memoir; a summary threshold of 20000 with the memoir's 15000 becomes
+//   15000; and reasoning dropped only at the end of a turn is also dropped
+//   after 20000 tokens. A policy saved in the logs is read as it ran, without
+//   the catch-up. renameOldPolicy() (above) moves the file to its new name
+//   first.
 //   Remove when: upgrading from before 2026-12-01 is no longer supported, and
 //   policies saved in logs from before then are no longer read.
 // A policy in the current form, as a policy saved in the logs is read.
@@ -319,19 +326,30 @@ export function policyNow(v: unknown): Policy {
   if (!isObject(v)) return parsePolicy(v)
   const upgrade = upgraded(v)
   const keyed = keyedNow(upgrade ?? v, !!upgrade) ?? upgrade ?? v
-  return parsePolicy(listed(keyed) ?? keyed)
+  return parsePolicy(ruledNow(keyed) ?? keyed)
 }
 
-// A policy's text thresholds as rules, or none if they are rules already. A
-// token count is a rule; "never" or none is no rule.
-function listed(v: Record<string, unknown>): Record<string, unknown> | undefined {
+// A policy with its text thresholds and forced trim as rules (the shim
+// above), or none if both are rules already. A threshold that is a token
+// count is a rule; "never" or none is no rule. A forced trim that isn't an
+// object is left for parsePolicy to refuse.
+function ruledNow(v: Record<string, unknown>): Record<string, unknown> | undefined {
   const conv = v.conversation_shaver_rules
   const text = isObject(conv) ? conv.user_and_assistant_text : undefined
-  if (!isObject(text)) return undefined
-  for (const k of Object.keys(text))
-    if (k !== 'summary_threshold_tokens' && k !== 'memoir_threshold_tokens') throw new Error(`policy: unknown user_and_assistant_text key ${k}`)
-  const rule = (action: TextRule['action'], n: unknown) => (n === undefined || n === 'never' ? [] : [{ action, eligible_after: `${n} tokens` }])
-  return { ...v, conversation_shaver_rules: { ...conv, user_and_assistant_text: [...rule('summary', text.summary_threshold_tokens), ...rule('memoir', text.memoir_threshold_tokens)] } }
+  const f = v.force_trim_before_autocompact
+  if (!isObject(text) && !isObject(f)) return undefined
+  let now = v
+  if (isObject(text)) {
+    for (const k of Object.keys(text))
+      if (k !== 'summary_threshold_tokens' && k !== 'memoir_threshold_tokens') throw new Error(`policy: unknown user_and_assistant_text key ${k}`)
+    const rule = (action: TextRule['action'], n: unknown) => (n === undefined || n === 'never' ? [] : [{ action, eligible_after: `${n} tokens` }])
+    now = { ...now, conversation_shaver_rules: { ...conv, user_and_assistant_text: [...rule('summary', text.summary_threshold_tokens), ...rule('memoir', text.memoir_threshold_tokens)] } }
+  }
+  if (isObject(f)) {
+    const trim = { action: 'trim', eligible_within: f.on_proximity_to_autocompact, if_saves_at_least: f.if_trim_saves_at_least ?? f.on_proximity_to_autocompact }
+    now = Object.fromEntries(Object.entries(now).map(([k, x]) => (k === 'force_trim_before_autocompact' ? ['before_autocompact_rules', [trim]] : [k, x])))
+  }
+  return now
 }
 
 // A policy file with the text thresholds' object caught up with the defaults
@@ -403,7 +421,7 @@ export function loadPolicy(file: string): Policy | undefined {
   const upgrade = upgraded(v)
   const caught = caughtUp(upgrade ?? v)
   const keyed = keyedNow(caught ?? upgrade ?? v, !!upgrade) ?? caught ?? upgrade
-  const now = listed(keyed ?? v) ?? keyed
+  const now = ruledNow(keyed ?? v) ?? keyed
   if (!now) return parsePolicy(v)
   const policy = parsePolicy(now)
   copyFileSync(file, `${file}.old`)

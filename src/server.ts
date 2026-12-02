@@ -378,7 +378,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
     merged = allMerged
     keep = summarized(apply(msgs, conversationRules, held, conv, thinking, joins), msgs, chain, merged, turns)
   }
-  // With force_trim_before_autocompact, a prompt within its proximity of the
+  // With a before_autocompact_rules rule, a prompt within its proximity of the
   // client's own compaction is sent as a cold cache would send it, every
   // record and every trim due, whatever the cache, if that saves at least
   // its least saving: so once it has fired, it fires again only when that

@@ -1,4 +1,4 @@
-// force_trim_before_autocompact end to end: the real proxy, in front of a stand-in
+// before_autocompact_rules end to end: the real proxy, in front of a stand-in
 // upstream, on a warm cache. A prompt grown near Claude Code's compaction is
 // sent untrimmed without the setting, the cache check holding the trims back,
 // and trimmed as on a cold cache with it, which the log records.
@@ -70,7 +70,7 @@ async function run(ft: { proximity: number; saves?: number } | undefined, compac
     conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '0 requests' }] },
     tool_shaver_rules: { claude: [] },
     skill_shaver_rules: [],
-    ...(ft && { force_trim_before_autocompact: { on_proximity_to_autocompact: `${ft.proximity} tokens`, ...(ft.saves && { if_trim_saves_at_least: `${ft.saves} tokens` }) } }),
+    ...(ft && { before_autocompact_rules: [{ action: 'trim', eligible_within: `${ft.proximity} tokens`, if_saves_at_least: `${ft.saves ?? ft.proximity} tokens` }] }),
   }))
   // A home of its own, whose Claude Code settings put the compaction at 167K
   // (200K less 20K of output less 13K, autocompact.ts), whatever this machine's.
@@ -126,13 +126,13 @@ async function run(ft: { proximity: number; saves?: number } | undefined, compac
 
 const results = (msgs: any[]) => msgs.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b: any) => b.type === 'tool_result' && String(b.content).length >= BIG)
 
-test('without force_trim_before_autocompact, a warm cache holds the trims back near the limit', async () => {
+test('without before_autocompact_rules, a warm cache holds the trims back near the limit', async () => {
   const { last, events } = await run(undefined)
   assert.equal(results(last).length, 2)
   assert.ok(!events.some((l) => l.event === 'autocompact-trim'))
 })
 
-test('with force_trim_before_autocompact, a prompt near the limit is sent as a cold cache would send it', async () => {
+test('with before_autocompact_rules, a prompt near the limit is sent as a cold cache would send it', async () => {
   const { last, events } = await run({ proximity: 20_000 })
   // The first result is due for dropping and gone; the second, just made, kept.
   assert.equal(results(last).length, 1)
@@ -144,7 +144,7 @@ test('with force_trim_before_autocompact, a prompt near the limit is sent as a c
 
 // The full trim saves about 58K tokens (177K to 119K): enough for a least
 // saving of 55K, too little for 60K.
-test('force_trim_before_autocompact fires only if the full trim saves at least if_trim_saves_at_least', async () => {
+test('before_autocompact_rules fires only if the full trim saves at least if_saves_at_least', async () => {
   const fired = await run({ proximity: 20_000, saves: 55_000 })
   assert.equal(results(fired.last).length, 1)
   assert.ok(fired.events.some((l) => l.event === 'autocompact-trim'))
@@ -160,19 +160,19 @@ test('force_trim_before_autocompact fires only if the full trim saves at least i
 // With the proximity wider than the point itself, even the first, small
 // request is near enough to be weighed (and held back, as nothing is due),
 // where 20K is weighed only once the prompt reaches 147K.
-test('force_trim_before_autocompact weighs a trim once the prompt is within on_proximity_to_autocompact', async () => {
+test('before_autocompact_rules weighs a trim once the prompt is within eligible_within', async () => {
   const near = (r: { events: any[] }) => r.events.filter((l) => String(l.event).startsWith('autocompact-')).map((l) => l.requests)
   assert.deepEqual(near(await run({ proximity: 20_000, saves: 1 })), [1])
   assert.deepEqual(near(await run({ proximity: 170_000, saves: 1 })), [0, 1])
 })
 
-test('with force_trim_before_autocompact, the compaction request itself is not trimmed for it', async () => {
+test('with before_autocompact_rules, the compaction request itself is not trimmed for it', async () => {
   const { last, events } = await run({ proximity: 20_000 }, true)
   assert.equal(results(last).length, 2)
   assert.ok(!events.some((l) => l.event === 'autocompact-trim'))
 })
 
-test("with force_trim_before_autocompact, the point follows the launch values the base URL's ID names", async () => {
+test("with before_autocompact_rules, the point follows the launch values the base URL's ID names", async () => {
   const { events } = await run({ proximity: 20_000 }, false, true)
   const [line] = events.filter((l) => l.event === 'autocompact-trim')
   assert.equal(line?.at, 177_000, JSON.stringify(events.filter((l) => l.event === 'request').map((l) => l.compactAt)))

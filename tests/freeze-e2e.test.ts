@@ -2,7 +2,7 @@
 // end: the proxy sends it again shaped as the last request that worked, warns
 // at each turn's end, tries shaving again only once that would save RETRY_STEP
 // (10K) more tokens a request, and logs each attempt. The shave here is the trim
-// force_trim_before_autocompact makes near Claude Code's compaction, which a
+// before_autocompact_rules makes near Claude Code's compaction, which a
 // warm cache would otherwise hold back; the upstream refuses any request that
 // holds call c without a's result as sent, until told to stop. A result is
 // dropped from the second request after the one it came in.
@@ -63,7 +63,7 @@ async function proxy(up: string, dir = mkdtempSync(path.join(tmpdir(), 'freeze-e
   writeFileSync(
     policy,
     JSON.stringify({
-      force_trim_before_autocompact: { on_proximity_to_autocompact: '20000 tokens' },
+      before_autocompact_rules: [{ action: 'trim', eligible_within: '20000 tokens', if_saves_at_least: '20000 tokens' }],
       conversation_shaver_rules: { tool: [{ action: 'drop', eligible_after: '1 request' }], user_and_assistant_text: [{ action: 'summary', eligible_after: '10000000 tokens' }, { action: 'memoir', eligible_after: '10000000 tokens' }] },
       tool_shaver_rules: { claude: [] },
       skill_shaver_rules: [],
