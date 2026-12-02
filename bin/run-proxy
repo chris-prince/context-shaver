@@ -121,8 +121,12 @@ fi
 
 if ! up; then
   mkdir -p "$repo/proxy-data"
+  reason=${action#--}
+  [[ -z ${updating-} && -z $stale ]] || reason=update
+  revision=$(git -C "$repo" rev-parse --short=8 HEAD 2>/dev/null) || revision=unknown
   "$repo/bin/node-wrapper" --nohup "$repo/proxy-data/proxy.log" \
-    "$repo/src/server.ts" --port "$port" ${log[@]+"${log[@]}"}
+    "$repo/src/watch-proxy.ts" "$repo/proxy-data/proxy-lifecycle.jsonl" "$revision" "${reason:-start}" \
+    --port "$port" ${log[@]+"${log[@]}"}
   for _ in $(seq 50); do up && break; sleep 0.1; done
   # The proxy's own reason, when it gave one (a port in use) as its last line;
   # the log is appended to, so an earlier run's line doesn't count.

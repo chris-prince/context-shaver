@@ -129,8 +129,24 @@ if ! ok; then
   echo "node-wrapper: installed Node $("$node" -v)" >&2
 fi
 if [[ -n $log ]]; then
-  # Node restores SIGHUP's default, undoing nohup; the proxy ignores it itself.
-  nohup "$node" "$@" >>"$log" 2>&1 </dev/null &
+  # nohup leaves the process in the caller's group. Use a new session so a
+  # terminal or noninteractive launcher can clean up its group independently.
+  exec "$node" --input-type=module -e '
+    import { spawn } from "node:child_process"
+    import { openSync, closeSync } from "node:fs"
+    const [log, ...args] = process.argv.slice(1)
+    const fd = openSync(log, "a", 0o600)
+    try {
+      const child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd] })
+      child.once("spawn", () => child.unref())
+      child.once("error", () => {
+        console.error("node-wrapper: could not start background Node")
+        process.exitCode = 1
+      })
+    } finally {
+      closeSync(fd)
+    }
+  ' "$log" "$@"
 else
   exec "$node" "$@"
 fi

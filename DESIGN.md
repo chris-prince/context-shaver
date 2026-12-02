@@ -106,6 +106,17 @@ shape: the error's type, code and the parameter it names, and its length. Its
 message stays out, since it can quote the request; with requests logged, the
 step events have the whole body.
 
+`bin/run-proxy` also writes `proxy-data/proxy-lifecycle.jsonl`, even when
+request logging is off. Each launch has a run ID, UTC timestamps, revision,
+port and process IDs. The proxy records when it listens and when a stop or
+drain is requested. The proxy and its parent run in a separate session from
+the launcher. The parent records the exit code or signal even if the proxy
+itself is killed. Entries contain process metadata only. If the proxy has
+stopped and has no matching exit record, its status was not recorded. This
+can happen if both processes are killed or the log is not writable. An exit
+signal identifies how the proxy stopped, but does not identify the sender.
+The parent does not restart it automatically.
+
 The port is 18787, or `SHAVER_PORT` if set; `bin/run-proxy`, every wrapper and
 `scripts/backfill-suggestions.ts` read it, so set it once (say in your shell
 profile) to move them all. When another program already has the port, the
