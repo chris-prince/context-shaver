@@ -1057,15 +1057,19 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
     }
     // A shave refused is sent as the last that worked, if that differs, and
-    // the conversation's shaving frozen (Frozen).
+    // the conversation's shaving frozen (Frozen) once that's answered: the
+    // freeze is saved with its answer, so with that refused too, as when the
+    // client's own request is at fault, nothing is frozen.
     const q = up.status === 400 && p?.freeze.differs && p.freeze.mode !== 'frozen' ? again?.() : undefined
     if (p && q) {
-      console.error(`${new Date().toISOString()} shaver: shaved request refused for ${p.key}, sent as the last that worked, shaving frozen (${p.freeze.gap} tokens a request not saved): ${errorShape(text)}`)
       failed(400, text, { sent: shape })
       const was = load(p.key)?.frozen
       q.freeze.frozen = { since: was?.started === started ? was.since : new Date(arrived).toISOString(), gap: q.freeze.gap, started, error: apiError(text) }
       up = await send(q.body, q)
       attempts.push({ sent: 'frozen', status: up.status })
+      const refused = `${new Date().toISOString()} shaver: shaved request refused for ${p.key}, sent as the last that worked`
+      if (up.status === 200) console.error(`${refused}, shaving frozen (${p.freeze.gap} tokens a request not saved): ${errorShape(text)}`)
+      else console.error(`${refused}, answered ${up.status}, so nothing frozen: ${errorShape(text)}`)
       if (up.status !== 400) p = q
       else [text, shape] = [await up.text(), 'frozen']
     }

@@ -54,7 +54,8 @@ async function upstream(refusal: Refusal = withoutA): Promise<Up> {
   return { url: `http://127.0.0.1:${port}`, bodies, refuse, close: () => server.close() }
 }
 
-type Proxy = { url: string; dir: string; child: ChildProcess }
+// `log` is what the proxy has written to stderr, proxy.log's lines.
+type Proxy = { url: string; dir: string; child: ChildProcess; log: () => string }
 async function proxy(up: string, dir = mkdtempSync(path.join(tmpdir(), 'freeze-e2e-')), more: Record<string, string> = {}): Promise<Proxy> {
   const policy = path.join(dir, 'policy.json')
   // Tool results dropped a request after they're sent, forced near compaction;
@@ -77,8 +78,8 @@ async function proxy(up: string, dir = mkdtempSync(path.join(tmpdir(), 'freeze-e
   delete env.CLAUDE_CONFIG_DIR
   if (!('SHAVER_DROP_UNBOUND_THINKING' in more)) delete env.SHAVER_DROP_UNBOUND_THINKING
   const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  let err = ''
   const url = await new Promise<string>((ok, fail) => {
-    let err = ''
     child.stderr!.on('data', (c) => {
       err += c
       const m = err.match(/listening on (http:\/\/127\.0\.0\.1:\d+)/)
@@ -86,7 +87,7 @@ async function proxy(up: string, dir = mkdtempSync(path.join(tmpdir(), 'freeze-e
     })
     child.on('exit', () => fail(new Error(err)))
   })
-  return { url, dir, child }
+  return { url, dir, child, log: () => err }
 }
 
 const text = (role: string, t: string) => ({ role, content: [{ type: 'text', text: t }] })
@@ -98,12 +99,13 @@ const tool = (id: string, content: string) => [
 // The messages with a cache breakpoint on the last block, as Claude Code sends them.
 const marked = (msgs: any[]) => [...msgs.slice(0, -1), { ...msgs.at(-1), content: msgs.at(-1).content.map((b: object, j: number, all: object[]) => (j === all.length - 1 ? { ...b, cache_control: { type: 'ephemeral' } } : b)) }]
 
-// A request through the proxy: its status and the reply's text.
-async function send(p: Proxy, msgs: any[]) {
+// A request through the proxy, with `more` in its body: its status and the
+// reply's text.
+async function send(p: Proxy, msgs: any[], more: Record<string, unknown> = {}) {
   const r = await fetch(`${p.url}/v1/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-claude-code-session-id': 'freeze-test' },
-    body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 10, stream: true, system: 'sys', tools: [{ name: 'Read', description: 'reads', input_schema: { type: 'object' } }], messages: marked(msgs) }),
+    body: JSON.stringify({ model: 'claude-opus-5-5', max_tokens: 10, stream: true, system: 'sys', tools: [{ name: 'Read', description: 'reads', input_schema: { type: 'object' } }], messages: marked(msgs), ...more }),
   })
   const raw = await r.text()
   const blocks: string[] = []
@@ -164,6 +166,39 @@ test('a refused shave freezes, sends the last shape, warns, and retries once wor
     assert.equal(f.unfrozen, 'retry-worked')
     assert.doesNotMatch(fifth.said, /shaving is paused/)
     assert.ok(!up.bodies.at(-1)!.includes(A), 'shaved')
+  } finally {
+    p.child.kill()
+    up.close()
+  }
+})
+
+// A refusal of what the client sent, not of the shave, as when Claude Code
+// asks for a thinking display some routes refuse and then asks again without
+// it: the last shape is refused too, so nothing is frozen, and proxy.log says
+// so rather than that shaving was frozen.
+test("a refusal the last shape gets too freezes nothing, and the log says so", async () => {
+  const display: Refusal = (raw) => (JSON.parse(raw).thinking?.display === 'updates' ? "thinking.adaptive.display: Input should be 'summarized', 'omitted'" : undefined)
+  const up = await upstream(display)
+  const p = await proxy(up.url)
+  try {
+    const msgs: any[] = [text('user', 'do it'), ...tool('a', A)]
+    await send(p, msgs)
+    msgs.push(...tool('b', result('second', 5)))
+    await send(p, msgs)
+    // 3: shaved, asking for the display: refused shaved, as the last shape,
+    // and as it came, and the client gets the refusal.
+    msgs.push(...tool('c', result('third', 3)))
+    const count = up.bodies.length
+    assert.equal((await send(p, msgs, { thinking: { type: 'adaptive', display: 'updates' } })).status, 400)
+    assert.equal(up.bodies.length, count + 3)
+    assert.match(p.log(), /sent as the last that worked, answered 400, so nothing frozen/)
+    assert.doesNotMatch(p.log(), /shaving frozen/)
+    // The client asks again without it: shaved, and sent once.
+    const again = await send(p, msgs, { thinking: { type: 'adaptive' } })
+    assert.equal(again.status, 200)
+    assert.equal(lastFreeze(p.dir), undefined, 'sent once, nothing frozen')
+    assert.ok(!up.bodies.at(-1)!.includes(A), 'shaved')
+    assert.doesNotMatch(again.said, /shaving is paused/)
   } finally {
     p.child.kill()
     up.close()
