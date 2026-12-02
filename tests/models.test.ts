@@ -3,9 +3,13 @@ import assert from 'node:assert/strict'
 import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { complete, entryOf, familyOf, fileOf, load, modelFrom, modelKeys, modelOf, parse, resolveIn, ROOT, type ModelFile } from '../src/models.ts'
+import { complete, entryOf, familyOf, fileOf, load, modelFrom, modelKeys, modelOf, parse, resolveIn, ROOT, use, type ModelFile } from '../src/models.ts'
 
+// The stock file alone, in use for entryOf and modelOf too, so the layers on
+// this machine (the price feed's models.remote.json, a local or org file)
+// don't change what the tests see.
 const stock = load(ROOT).filter((l) => l.layer === 'stock')
+use(stock)
 
 test('every stock key is its own entry, and none is the end of another', () => {
   const norm = (s: string) => s.toLowerCase().replace(/[/._]/g, '-')
