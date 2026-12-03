@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { spent } from '../src/cost.ts'
 import { differences, FEED_URL, feed, mapFeed } from '../src/feed.ts'
-import { fileOf, load, modelOf, recorded, resolveIn, ROOT, tableInUse, use } from '../src/models.ts'
+import { fileOf, load, loaded, modelFilesInUse, modelOf, recorded, resolveIn, ROOT, use } from '../src/models.ts'
 
 const M = 1e-6
 const LITELLM = {
@@ -65,7 +65,7 @@ const ok = () => new Response(JSON.stringify(LITELLM), { status: 200, headers: {
 const H = 3_600_000
 
 test('a download becomes models.remote.json and the table in use; the next check waits a day, and asks with the ETag', async () => {
-  const before = tableInUse()
+  const before = modelFilesInUse()
   try {
     const s = scratch([ok, () => new Response(null, { status: 304 })])
     s.f.check(0)
@@ -118,7 +118,7 @@ test('each wait is moved by up to ±20%, so proxies that failed together spread 
 })
 
 test('a download with no usable prices leaves the remote layer as it was, and waits a day', async () => {
-  const before = tableInUse()
+  const before = modelFilesInUse()
   try {
     const s = scratch([ok, () => new Response('not json', { status: 200 })])
     s.f.check(0)
@@ -136,7 +136,7 @@ test('a download with no usable prices leaves the remote layer as it was, and wa
 
 test('the state survives a restart, so a new proxy waits out the day too', async () => {
   const s = scratch([ok])
-  const before = tableInUse()
+  const before = modelFilesInUse()
   try {
     s.f.check(0)
     await s.f.running()
@@ -146,6 +146,60 @@ test('the state survives a restart, so a new proxy waits out the day too', async
   const again = feed({ dir: s.dir, data: path.join(s.dir, 'data'), log: () => {}, fetch: (() => assert.fail('checked again within the day')) as unknown as typeof fetch })
   again.check(H)
   assert.equal(again.running(), undefined)
+})
+
+test("a remote file left out at startup is downloaded again in full, once, and then waits the day", async () => {
+  const s = scratch([ok])
+  const before = modelFilesInUse()
+  const asked: (string | undefined)[] = []
+  const answers = [ok, () => assert.fail('checked again within the day')]
+  const f = () => feed({ dir: s.dir, data: path.join(s.dir, 'data'), log: () => {}, fetch: (async (_: string, init: RequestInit) => (asked.push((init.headers as Record<string, string>)['if-none-match']), answers.shift()!())) as typeof fetch })
+  try {
+    s.f.check(0)
+    await s.f.running()
+    // A newer shaver's remote file, which this one can't read.
+    writeFileSync(fileOf(s.dir, 'remote'), JSON.stringify({ openai: { families: { 'gpt-sol': { models: { 'gpt-6.1-sol': { future_price: 1 } } } } } }))
+    assert.deepEqual(loaded(s.dir).unread.map((u) => u.file), ['models.remote.json'])
+    const again = f()
+    again.check(H)
+    await again.running()
+    assert.deepEqual(asked, [undefined])
+    assert.deepEqual(loaded(s.dir).unread, [])
+    again.check(2 * H)
+    assert.equal(again.running(), undefined)
+    // A restart with the file read keeps the saved day.
+    const third = f()
+    third.check(3 * H)
+    assert.equal(third.running(), undefined)
+  } finally {
+    use(before)
+  }
+})
+
+test("a download this shaver can't read either is tried once, not at every start", async () => {
+  const s = scratch([])
+  const before = modelFilesInUse()
+  let asked = 0
+  const f = () => feed({ dir: s.dir, data: path.join(s.dir, 'data'), log: () => {}, fetch: (async () => (asked++, new Response('{ not json', { status: 200 }))) as typeof fetch })
+  // Not due for 10 hours, as after an earlier download.
+  mkdirSync(path.join(s.dir, 'data', 'price-feed'), { recursive: true })
+  writeFileSync(path.join(s.dir, 'data', 'price-feed', 'state.json'), JSON.stringify({ next: 10 * H, failures: 0, etag: '"v1"' }))
+  try {
+    writeFileSync(fileOf(s.dir, 'remote'), '{ newer')
+    const first = f()
+    assert.equal(existsSync(fileOf(s.dir, 'remote')), false)
+    assert.deepEqual(loaded(s.dir).unread, [])
+    first.check(0)
+    await first.running()
+    assert.equal(asked, 1)
+    // The next start has nothing to replace, so it keeps the backoff.
+    const second = f()
+    second.check(0)
+    assert.equal(second.running(), undefined)
+    assert.equal(asked, 1)
+  } finally {
+    use(before)
+  }
 })
 
 test("a request is priced on its recorded entry, not on the files now in use", () => {

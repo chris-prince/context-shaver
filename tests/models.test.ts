@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { copyFileSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { complete, entryOf, familyOf, fileOf, load, modelFrom, modelKeys, modelOf, parse, resolveIn, ROOT, tableInUse, type ModelFile } from '../src/models.ts'
+import { complete, entryOf, familyOf, fileOf, load, loaded, modelFrom, modelKeys, modelOf, parse, resolveIn, ROOT, tableInUse, type ModelFile } from '../src/models.ts'
+import { unreadWarning } from '../src/unread.ts'
 
 const stock = load(ROOT)
 
@@ -101,17 +102,31 @@ test('a free model is priced at 0', () => {
   assert.deepEqual([m.price?.input, m.price?.output, m.price?.read], [0, 0, 0])
 })
 
-test('a bad local or org file stops the load, naming the file and model', () => {
-  const bad: [Partial<Record<'local' | 'org', ModelFile | string>>, RegExp][] = [
-    [{ local: '{ "openai": ' }, /models\.local\.json: not JSON/],
-    [{ org: sol({ input: -1 }) }, /models\.org\.json: gpt-6\.1-sol: input is -1/],
-    [{ local: sol({ inptu: 2 }) }, /gpt-6\.1-sol: inptu is not a field/],
-    [{ local: sol({ compaction: { at: 'soon' } }) }, /compaction\.at is "soon"/],
-    [{ local: { openai: { families: { 'gpt-sol': { models: { 'gpt-6-luna': { ttl: 1 } } } } } } }, /gpt-6-luna is filed under family gpt-sol/],
-    [{ local: { acme: { families: { 'acme-fast': { models: { 'acme-fast-1': { input: 1, output: 2 } } } } } } }, /acme-fast-1: a price needs input, output and read; it has only input, output/],
-    [{ local: { acme: { families: { 'acme-fast': { models: { 'acme-fast-1': { compaction: { at: 9 } } } } } } } }, /compaction needs at, kept, summary and ms/],
+test("a model file above stock that can't be read is left out, named with why, and the others run", () => {
+  const bad: [Partial<Record<'local' | 'org' | 'remote', ModelFile | string>>, string, RegExp][] = [
+    [{ local: '{ "openai": ' }, 'models.local.json', /^not JSON/],
+    [{ org: sol({ input: -1 }) }, 'models.org.json', /^gpt-6\.1-sol: input is -1/],
+    [{ remote: sol({ inptu: 2 }) }, 'models.remote.json', /gpt-6\.1-sol: inptu is not a field/],
+    [{ local: sol({ compaction: { at: 'soon' } }) }, 'models.local.json', /compaction\.at is "soon"/],
+    [{ local: { openai: { families: { 'gpt-sol': { models: { 'gpt-6-luna': { ttl: 1 } } } } } } }, 'models.local.json', /gpt-6-luna is filed under family gpt-sol/],
+    [{ local: { acme: { families: { 'acme-fast': { models: { 'acme-fast-1': { input: 1, output: 2 } } } } } } }, 'models.local.json', /^acme-fast-1: a price needs input, output and read; it has only input, output/],
+    [{ local: { acme: { families: { 'acme-fast': { models: { 'acme-fast-1': { compaction: { at: 9 } } } } } } } }, 'models.local.json', /compaction needs at, kept, summary and ms/],
   ]
-  for (const [files, msg] of bad) assert.throws(() => load(dir(files)), msg)
+  for (const [files, file, reason] of bad) {
+    const got = loaded(dir(files))
+    assert.deepEqual([got.used, got.unread.map((u) => u.file)], [['models.stock.json'], [file]])
+    assert.match(got.unread[0].reason, reason)
+  }
+  // Several left out, in the order they're layered, and one that reads still used.
+  const d = dir({ remote: '{', org: sol({ output: 12 }), local: sol({ input: -1 }) })
+  const got = loaded(d)
+  assert.deepEqual([got.used, got.unread.map((u) => u.file)], [['models.org.json', 'models.stock.json'], ['models.remote.json', 'models.local.json']])
+  assert.equal(resolveIn(got.table, 'gpt-6.1-sol').entry.output, 12)
+  assert.match(unreadWarning(d, got)!, /^Cannot read models\.remote\.json \(not JSON: .*\) or models\.local\.json \(gpt-6\.1-sol: input is -1\), so running on models\.org\.json and models\.stock\.json alone\. Fix the errors, then restart shaver\.$/)
+  // A bad stock file still stops the load: it comes with the code.
+  const s = dir({})
+  writeFileSync(fileOf(s, 'stock'), '{')
+  assert.throws(() => loaded(s), /models\.stock\.json: not JSON/)
 })
 
 test("whole-line comments are allowed in a model file", () => {

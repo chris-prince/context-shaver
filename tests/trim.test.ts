@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { blocks, clockNow, clockOf, isPrompt, requestsOf, turnsOf, type ApiMsg, type Clock } from '../src/items.ts'
 import { hash } from '../src/log.ts'
 import { afterOf, forcedTrimOf, loadPolicy, parsePolicy, policyNow, layeredPolicy, mergedPolicy, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, treatment, upgraded, withList, type PartRules } from '../src/policy.ts'
+import { unreadWarning } from '../src/unread.ts'
 import { shaveSkills, type SkillRule } from '../src/skills.ts'
 import { anchored, apply, counting, decide, entriesOf, freedSystem, isStubbed, liveEnd, markedTtl, positionsOf, reachOf, readThrough, seedOf, settledEnd, sizeOf, STUB, stub, stubHeredocs, transitions, trimmedEnd, trimmedInTurn, fullyTrimmed, markedSystem, unmarked, type Applied, wholeSeedOf, writeCost } from '../src/trim.ts'
 import { modelOf } from '../src/models.ts'
@@ -363,14 +364,50 @@ test('shaver policy marks each list line with the layer it came from', () => {
   assert.equal(lines[0], '    {')
 })
 
-test('a bad layer stops loading with its file named, and so does a merged policy missing a kind', () => {
-  assert.throws(() => layeredPolicy(layers({ 'policy.org.json': { conversation_shaver_rules: { shell_calls: [{ action: 'nuke', eligible_after: '1 turn' }] } } })), /policy\.org\.json: policy: bad shell_calls rule/)
-  assert.throws(() => layeredPolicy(layers({ 'policy.local.json': '{ nope' })), /policy\.local\.json: /)
+test('a bad org layer is left out with its reason, and a stock policy missing a kind stops loading', () => {
+  const bad = layeredPolicy(layers({ 'policy.org.json': { conversation_shaver_rules: { shell_calls: [{ action: 'nuke', eligible_after: '1 turn' }] } } }))!
+  assert.deepEqual(bad.unread.map((u) => u.file), ['policy.org.json'])
+  assert.match(bad.unread[0].reason, /^bad shell_calls rule/)
   const noReasoning = structuredClone(stockPolicy)
   delete noReasoning.conversation_shaver_rules.reasoning
   const dir = layers()
   writeFileSync(path.join(dir, 'policy.stock.json'), JSON.stringify(noReasoning))
   assert.throws(() => layeredPolicy(dir), /merged from policy\.stock\.json: policy: conversation_shaver_rules needs reasoning/)
+})
+
+test("a policy file that can't be read is left out and named, and the others run", () => {
+  const stockOnly = layeredPolicy(layers())!
+  assert.deepEqual([stockOnly.used, stockOnly.unread, unreadWarning('/none', stockOnly)], [['policy.stock.json'], [], undefined])
+  const future = { conversation_shaver_rules: { future_calls: [] } }
+  for (const [text, reason] of [
+    ['{ nope', /^Expected property name/],
+    [future, /^unknown part kind future_calls$/],
+  ] as const) {
+    const dir = layers({ 'policy.local.json': text })
+    const before = fileIn(dir, 'policy.local.json')
+    const got = layeredPolicy(dir)!
+    assert.deepEqual([got.policy, got.from, got.used], [stockOnly.policy, stockOnly.from, ['policy.stock.json']])
+    assert.deepEqual(got.unread.map((u) => u.file), ['policy.local.json'])
+    assert.match(got.unread[0].reason, reason)
+    assert.equal(fileIn(dir, 'policy.local.json'), before)
+  }
+  // An org file still runs under a local one left out, and a .old is offered.
+  let dir = layers({ 'policy.org.json': { conversation_shaver_rules: { reasoning: [] } }, 'policy.local.json': future, 'policy.local.json.old': '{}' })
+  let got = layeredPolicy(dir)!
+  assert.deepEqual(got.policy.conversation_shaver_rules!.reasoning, [])
+  assert.equal(
+    unreadWarning(dir, got),
+    'Cannot read policy.local.json (unknown part kind future_calls), so running on policy.org.json and policy.stock.json alone. Fix the error, or try restoring the .old backup, then restart shaver.',
+  )
+  // Both left out: each named, with stock alone running.
+  dir = layers({ 'policy.org.json': future, 'policy.local.json': '{ nope' })
+  got = layeredPolicy(dir)!
+  assert.deepEqual([got.policy, got.used, got.unread.map((u) => u.file)], [stockOnly.policy, ['policy.stock.json'], ['policy.org.json', 'policy.local.json']])
+  assert.match(unreadWarning(dir, got)!, /^Cannot read policy\.org\.json \(unknown part kind future_calls\) or policy\.local\.json \(Expected .*\), so running on policy\.stock\.json alone\. Fix the errors, then restart shaver\.$/)
+  // An org file left out, and a local one that reads over stock alone.
+  dir = layers({ 'policy.org.json': '{ nope', 'policy.local.json': { conversation_shaver_rules: { reasoning: [] } } })
+  got = layeredPolicy(dir)!
+  assert.deepEqual([got.policy.conversation_shaver_rules!.reasoning, got.used], [[], ['policy.local.json', 'policy.stock.json']])
 })
 
 test('the local policy is made empty when there is none, and a layer is never rewritten', () => {

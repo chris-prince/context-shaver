@@ -426,6 +426,13 @@ The local file is yours; when the proxy starts and there is none, it makes an
 empty one (`{}`), so the policy in effect is the stock one, and later changes
 to the stock policy reach you. Both are ignored by git.
 
+An org or local file that can't be read or merged, such as one a newer shaver
+wrote in a form this one doesn't know, is left out, the proxy runs on the
+files below it, and the startup log and `shaver info` name it and why; it's
+left as it is, and `shaver optimize` and the backtest refuse to run. The model
+files are layered the same way. A `models.remote.json` that can't be read is
+deleted at startup and downloaded again on the first check, tried once.
+
 Objects merge key by key, at any depth. A list replaces the list below it
 whole, never spliced, since rules are tried in order and some only work
 together: a local `file_read_calls` hides the org's and stock's, and a local

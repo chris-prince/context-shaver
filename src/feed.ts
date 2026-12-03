@@ -5,9 +5,9 @@
 // The download and its ETag stay in proxy-data/price-feed/; nobody edits
 // them. A check never holds up a request: it runs in the background, and the
 // table in use is swapped when a new file is written.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { familyOf, fileOf, load, parse, resolveIn, use, type Entry, type ModelFile, type Table } from './models.ts'
+import { familyOf, fileOf, loaded, parse, resolveIn, use, type Entry, type ModelFile, type Table } from './models.ts'
 
 export const FEED_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
 const HOUR = 3_600_000
@@ -80,6 +80,17 @@ export function feed(o: { dir: string; data: string; log: (line: string) => void
   try {
     state = JSON.parse(readFileSync(stateFile, 'utf8'))
   } catch {}
+  // A remote file that's left out (models.ts, loaded), such as one a newer
+  // shaver wrote, is deleted and downloaded again in full on the first check.
+  // Deleted, so a download this shaver can't read either is tried once, not
+  // at every start.
+  const remoteFile = fileOf(o.dir, 'remote')
+  if (loaded(o.dir).unread.some((u) => u.file === path.basename(remoteFile))) {
+    unlinkSync(remoteFile)
+    use(loaded(o.dir))
+    o.log(`price feed: deleted ${path.basename(remoteFile)}, which this shaver can't read, to download it again`)
+    state = { next: 0, failures: 0 }
+  }
   let inFlight: Promise<void> | undefined
   const save = () => {
     mkdirSync(folder, { recursive: true })
@@ -105,10 +116,10 @@ export function feed(o: { dir: string; data: string; log: (line: string) => void
     parse(body, remote)
     writeFileSync(remote + '.tmp', body)
     renameSync(remote + '.tmp', remote)
-    const t = load(o.dir)
-    use(t)
+    const l = loaded(o.dir)
+    use(l)
     if (skipped.length) o.log(`price feed: left out ${skipped.length} models without input, output and cache-read prices`)
-    for (const line of differences(models, t.filter((l) => l.layer === 'stock'))) o.log(`price feed: ${line}`)
+    for (const line of differences(models, l.table.filter((x) => x.layer === 'stock'))) o.log(`price feed: ${line}`)
     return true
   }
 

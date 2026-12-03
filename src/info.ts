@@ -156,8 +156,9 @@ const sidesOf = (others: Other[]) => others.reduce((n, o) => n + (o.sides ?? 0),
 // still fit the messages, and the requests no journal line was written for.
 // Without a running proxy, no summary fork is in flight and none were missed.
 // `searchOff`: Claude Code's tool search is off on this request, so it sends
-// every tool in full and none can be deferred.
-export type Live = { valid: number; inFlight?: boolean; missed?: number; ignoredMarks?: number; searchOff?: boolean }
+// every tool in full and none can be deferred. `unread`: the warnings for
+// the policy and model files the proxy couldn't read (unread.ts).
+export type Live = { valid: number; inFlight?: boolean; missed?: number; ignoredMarks?: number; searchOff?: boolean; unread?: string[] }
 
 // The user's ENABLE_TOOL_SEARCH as journaled (stats.ts, toolSearchEnv):
 // unset, or unknown where Claude Code wasn't started by the launcher.
@@ -183,6 +184,7 @@ export function infoText(key: string, version: string, policy: string, s: Stats,
   const empty = o['nothing-complete'] ?? 0
   const forks: Forks = { applied, pending, errors, empty, dropped: sums.requests - applied - pending - errors - empty, ...(sums.failed && { failed: sums.failed }) }
   const warnings = [
+    ...(live.unread ?? []),
     ...(c ? unpricedOf(others) : []),
     ...(live.missed ? [`Since shaver started, the journal missed ${counted(live.missed, 'request')}; see proxy.log.`] : []),
     ...(live.ignoredMarks ? [`The server ignored the explicit breakpoints on ${counted(live.ignoredMarks, 'request')}, reading the cache only as far as without them; see scripts/audit.ts.`] : []),

@@ -9,6 +9,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import type { Unread } from './unread.ts'
 
 // Dollars a million tokens (models.stock.json, input, output, read, write and long).
 export type Price = { input: number; output: number; read: number; write?: number; long?: { over: number; times: number; output?: number } }
@@ -147,15 +148,29 @@ export type Table = { layer: Layer; file: string; models: ModelFile }[]
 // layers builds them in a folder of its own.
 const stockOnly = (dir: string) => dir === ROOT && !!process.env.NODE_TEST_CONTEXT
 
-export function load(dir = ROOT): Table {
+// The remote, org and local files are added over stock in turn, and one that
+// can't be read, or leaves some model's entry incomplete, is left out: a file
+// written by a newer shaver, edited by hand or corrupted. `unread` names each
+// and why, `used` the files in force, top first. The stock file comes with
+// this code, so it must read.
+export function loaded(dir = ROOT): { table: Table; used: string[]; unread: Unread[] } {
   const t: Table = []
-  for (const layer of stockOnly(dir) ? (['stock'] as const) : LAYERS) {
+  const unread: Unread[] = []
+  for (const layer of stockOnly(dir) ? (['stock'] as const) : [...LAYERS].reverse()) {
     const file = fileOf(dir, layer)
-    if (existsSync(file)) t.push({ layer, file, models: parse(readFileSync(file, 'utf8'), file) })
+    if (!existsSync(file)) continue
+    try {
+      const next = [{ layer, file, models: parse(readFileSync(file, 'utf8'), file) }, ...t]
+      for (const l of next) if (l.layer !== 'stock') for (const name of keysIn(l.models)) complete(resolveIn(next, name), `${l.file}: ${name}`)
+      t.unshift(next[0])
+    } catch (err) {
+      if (layer === 'stock') throw err
+      unread.push({ file: path.basename(file), reason: (err as Error).message.replace(`${file}: `, '') })
+    }
   }
-  for (const { layer, file, models } of t) if (layer !== 'stock') for (const name of keysIn(models)) complete(resolveIn(t, name), `${file}: ${name}`)
-  return t
+  return { table: t, used: t.map((l) => path.basename(l.file)), unread }
 }
+export const load = (dir = ROOT): Table => loaded(dir).table
 
 // A resolved entry must be whole where it's there at all.
 export function complete(r: Resolved, where: string): void {
@@ -243,14 +258,17 @@ export function modelFrom(e: Entry, provider?: string): Model {
 }
 
 // The table in use: read at start, and again when the feed writes the remote
-// layer (feed.ts). A bad local or org file stops the proxy starting.
-let table: Table = load()
+// layer (feed.ts), with the files it left out (loaded).
+let inUse = loaded()
+let table: Table = inUse.table
 const resolved = new Map<string, Resolved>()
-export function use(t: Table): void {
-  table = t
+export function use(l: ReturnType<typeof loaded>): void {
+  inUse = l
+  table = l.table
   resolved.clear()
 }
 export const tableInUse = () => table
+export const modelFilesInUse = () => inUse
 
 export function resolve(name: string): Resolved {
   if (typeof name !== 'string') return { entry: {}, from: {} }

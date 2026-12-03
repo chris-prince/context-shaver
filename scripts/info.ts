@@ -17,6 +17,9 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { infoText, journaled, othersOf, summariesFrom } from '../src/info.ts'
 import { policyHash } from '../src/gateway.ts'
+import { layeredPolicy } from '../src/policy.ts'
+import { loaded, ROOT } from '../src/models.ts'
+import { unreadWarning } from '../src/unread.ts'
 import { LOG_DIR, objectsOf, receivedOf } from '../src/log.ts'
 import { ignoredMarks } from '../src/journal.ts'
 import { turnsOf, validChain } from '../src/summary.ts'
@@ -69,5 +72,8 @@ const policyFile = last?.policy && path.join(objectsOf(logDir), `${last.policy}.
 const ran = policyFile && existsSync(policyFile) ? JSON.parse(readFileSync(policyFile, 'utf8')) : undefined
 const policy = !ran ? 'unknown' : Object.keys(ran).length ? policyHash(ran) : 'none'
 const state = existsSync(path.join(stateDir, `${key}.json`)) ? JSON.parse(readFileSync(path.join(stateDir, `${key}.json`), 'utf8')) : {}
+// This checkout's policy and model files that can't be read now.
+const read = layeredPolicy(ROOT)
+const unread = [read && unreadWarning(ROOT, read), unreadWarning(ROOT, loaded())].filter((w) => !!w) as string[]
 const others = othersOf(stateDir, key, (k) => journaled(stateDir, k, ttlMs))
-console.log(infoText(key, last?.version ?? 'unknown', policy, stats, false, cost, sums, state.summarized ?? 0, { valid, ignoredMarks: ignoredMarks(path.join(stateDir, `${key}.journal.jsonl`)) }, others))
+console.log(infoText(key, last?.version ?? 'unknown', policy, stats, false, cost, sums, state.summarized ?? 0, { valid, ignoredMarks: ignoredMarks(path.join(stateDir, `${key}.journal.jsonl`)), unread }, others))

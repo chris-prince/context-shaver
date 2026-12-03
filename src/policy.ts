@@ -9,6 +9,7 @@ import type { Clock, Item, Kind } from './items.ts'
 import type { Category } from './notes.ts'
 import type { ToolRule } from './defer.ts'
 import type { SkillRule } from './skills.ts'
+import type { Unread } from './unread.ts'
 
 export type Action = 'stub' | 'drop'
 // Due once the item's request (or turn) is among the completed ones, leaving
@@ -284,11 +285,35 @@ function belowLocal(dir: string): Merged {
 
 // The policy in force in `dir`, from its layers, and where each list came
 // from; none if there are no policy files. Nothing is written (settleLocalPolicy).
-export function layeredPolicy(dir: string): { policy: Policy; from: unknown } | undefined {
-  const below = belowLocal(dir)
-  const [file, old] = [policyFileOf(dir, 'local'), path.join(dir, 'policy.json')]
-  const local = existsSync(file) ? localLayerOf(readJson(file), below.value) : existsSync(old) ? localLayerOf(readJson(old), below.value, true) : undefined
-  const m = local === undefined ? below : over(below, layerIn(dir, 'local', local), 'local')
+// The org and local files are added in turn, and one that can't be read or
+// merged, such as one written for a newer shaver in a form this one doesn't
+// know, is left out: `unread` names each and why, and `used` the files in
+// force, top first. The stock file comes with this code, so it must read.
+export function layeredPolicy(dir: string): { policy: Policy; from: unknown; used: string[]; unread: Unread[] } | undefined {
+  const stock = policyFileOf(dir, 'stock')
+  let m: Merged = existsSync(stock) ? over({ value: {}, from: {} }, layerIn(dir, 'stock', readJson(stock)), 'stock') : { value: {}, from: {} }
+  const used = existsSync(stock) ? [path.basename(stock)] : []
+  const unread: Unread[] = []
+  const [local, old] = [policyFileOf(dir, 'local'), path.join(dir, 'policy.json')]
+  const layers = [
+    ['org', policyFileOf(dir, 'org')],
+    ['local', existsSync(local) ? local : old],
+  ] as const
+  for (const [layer, file] of layers) {
+    if (!existsSync(file)) continue
+    try {
+      const v = layer === 'local' ? localLayerOf(readJson(file), m.value, file === old) : readJson(file)
+      const next = over(m, layerIn(dir, layer, v), layer)
+      if (Object.keys(m.value as object).length) parsePolicy(next.value)
+      ;[m, used[used.length]] = [next, path.basename(file)]
+    } catch (err) {
+      unread.push({ file: path.basename(file), reason: (err as Error).message.replaceAll(`${file}: `, '').replace(/^policy: /, '') })
+    }
+  }
+  const got = mergedIn(dir, m)
+  return got && { ...got, used: used.reverse(), unread }
+}
+function mergedIn(dir: string, m: Merged): { policy: Policy; from: unknown } | undefined {
   if (!Object.keys(m.value as object).length) return undefined
   try {
     return { policy: parsePolicy(m.value), from: m.from }

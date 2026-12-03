@@ -58,8 +58,9 @@ import { blocks, clockOf, heldTo, type ApiMsg, type Block, type Clock } from '..
 import { ccVersion, folded, keptTokens, type Keep } from '../src/compact-keep.ts'
 import { harnessOf, NO_CONVENTIONS, type Harness } from '../src/harness.ts'
 import { history } from '../src/journal.ts'
-import { modelFor, PROMPTS_KEPT, SINCE, type Model } from '../src/models.ts'
+import { modelFilesInUse, modelFor, PROMPTS_KEPT, ROOT, SINCE, type Model } from '../src/models.ts'
 import { forcedTrimOf, layeredPolicy, loadPolicy, policyNow, textRules, type PartRules, type Policy } from '../src/policy.ts'
+import { unreadWarning } from '../src/unread.ts'
 import { isCompaction, isSideRequest, keyOf, promptTokens, type Stats, withoutSideRequest } from '../src/stats.ts'
 import { mergedOf, promptHash, promptsOf, summarized, validChain, type Summary } from '../src/summary.ts'
 import { messagesOf, objectsOf, receivedOf } from '../src/log.ts'
@@ -101,8 +102,12 @@ const rulesOf = (p: Policy): Rules => ({ rules: p.conversation_shaver_rules ?? {
 const mergedIn = (chain: readonly Summary[], memoirAt?: number) => (memoirAt ? chain.reduce((m, _, k) => mergedOf(chain.slice(0, k + 1), m, memoirAt), 0) : 0)
 // POLICY is a whole policy, as --policy is to the proxy; else the repo's
 // layered policy, as the proxy reads it (policy.ts, layeredPolicy), its files
-// left as they are.
-const policy = process.env.POLICY ? loadPolicy(process.env.POLICY) : layeredPolicy(root)?.policy
+// left as they are. A policy or model file it can't read stops it, rather
+// than backtesting on the others as if they were the policy or the prices.
+const layered = process.env.POLICY ? undefined : layeredPolicy(root)
+if (layered?.unread.length) throw new Error(unreadWarning(root, layered))
+if (modelFilesInUse().unread.length) throw new Error(unreadWarning(ROOT, modelFilesInUse()))
+const policy = process.env.POLICY ? loadPolicy(process.env.POLICY) : layered?.policy
 if (!policy) throw new Error(`no policy file at ${process.env.POLICY ?? root}`)
 const given = rulesOf(policy)
 const dirs = args.length ? args : readdirSync(path.join(root, 'proxy-data/logs'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(root, 'proxy-data/logs', d.name))

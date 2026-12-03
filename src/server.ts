@@ -42,9 +42,10 @@ import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts
 import { localHost, route } from './via.ts'
 import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
 import { forcedTrimOf, layeredPolicy, loadPolicy, parsePolicy, policyFileOf, POLICY_LAYERS, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
+import { unreadWarning } from './unread.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
-import { lifetimeMs, modelOf, recorded } from './models.ts'
+import { lifetimeMs, modelFilesInUse, modelOf, recorded, ROOT } from './models.ts'
 import { feed } from './feed.ts'
 import { infoText, journaled, journalIn, othersOf, summariesFrom, summariesIn, type Outcome, type Summaries } from './info.ts'
 import { anchored, apply, counting, entriesOf, freedSystem, decide, liveEnd, markedSystem, markedTtl, positionsOf, prefixesOf, reachOf, readThrough, seedOf, wholeSeedOf, fullyTrimmed, trimmedInTurn, settledEnd, TEXT_TOKENS, JOINED, transitions, trimmedEnd, unboundIn, type Decision, type Thinking } from './trim.ts'
@@ -89,8 +90,17 @@ const passthrough = mode === 'passthrough'
 // local file made empty the first time; a --policy file given is the whole
 // policy, taken as it is.
 const layered = a.policy === repoPolicy
-if (!passthrough && layered) settleLocalPolicy(repo)
-const loaded = passthrough ? undefined : layered ? layeredPolicy(repo)?.policy : loadPolicy(a.policy)
+// Files that can't be read are left as they are, the local one not settled,
+// and the others run (policy.ts, layeredPolicy).
+if (!passthrough && layered && !layeredPolicy(repo)?.unread.length) settleLocalPolicy(repo)
+const read = passthrough || !layered ? undefined : layeredPolicy(repo)
+const unread = read && unreadWarning(repo, read)
+if (unread) console.error(`shaver: ${unread}`)
+// Model files that can't be read are left out too (models.ts, loaded); the
+// feed replaces a remote one, so this is asked again for `shaver info`.
+const modelsUnread = () => unreadWarning(ROOT, modelFilesInUse())
+if (modelsUnread()) console.error(`shaver: ${modelsUnread()}`)
+const loaded = passthrough ? undefined : layered ? read?.policy : loadPolicy(a.policy)
 if (!loaded && !passthrough) console.error(`shaver: no policy at ${a.policy}, so requests pass through untrimmed`)
 const policy = loaded ?? {}
 const conversationRules = policy.conversation_shaver_rules ?? {}
@@ -597,8 +607,9 @@ function policyText(): string {
     try {
       const now = layeredPolicy(repo)
       if (!now) return `Shaver policy files not found, should be at ${policyFileOf(repo, 'local')} and ${policyFileOf(repo, 'stock')}`
-      const files = POLICY_LAYERS.filter((l) => existsSync(policyFileOf(repo, l))).map((l) => `[${l[0].toUpperCase()}] ${path.basename(policyFileOf(repo, l))}`)
-      return 'Computed shaver policy, prefixes indicate source:\n' + files.join('\n') + `\nAll from ${repo}` + '\n```json\n' + shownPolicy(now.policy, now.from) + '\n```'
+      const files = POLICY_LAYERS.filter((l) => now.used.includes(path.basename(policyFileOf(repo, l)))).map((l) => `[${l[0].toUpperCase()}] ${path.basename(policyFileOf(repo, l))}`)
+      const warning = unreadWarning(repo, now)
+      return (warning ? `WARNING: ${warning}\n\n` : '') + 'Computed shaver policy, prefixes indicate source:\n' + files.join('\n') + `\nAll from ${repo}` + '\n```json\n' + shownPolicy(now.policy, now.from) + '\n```'
     } catch (err) {
       return `Shaver policy files are invalid: ${(err as Error).message}`
     }
@@ -624,7 +635,7 @@ function stats(proto: Protocol, h: Harness | undefined, key: string, body: Canon
   const sums = loadSummaries(key)
   const valid = validChain(sums.chain, sent.messages, idsOf(key, sent.messages, false).turns).length
   const searchOff = h?.name === 'claude' && !searchOn(body, proto.searchTool)
-  const live = { valid, inFlight: summaryForking.has(key), missed, ignoredMarks: ignoredMarks(journalOf(key)), searchOff }
+  const live = { valid, inFlight: summaryForking.has(key), missed, ignoredMarks: ignoredMarks(journalOf(key)), searchOff, unread: [unread, modelsUnread()].filter((w) => !!w) as string[] }
   const others = othersOf(stateDir, key, currentOf)
   if (s) return infoText(key, version, policyId, s, false, c, sums, load(key)?.summarized ?? 0, live, others)
   const described = describe(sent, { tools: 0, reasoning: 0 }, new Date().toISOString(), false, h?.conventions ?? NO_CONVENTIONS, h?.alwaysLoaded)
@@ -1694,6 +1705,12 @@ function internalError(err: unknown): string {
 }
 
 async function optimize(command: string, proto: Protocol, h: Harness | undefined, key: string, body: Canonical, render: Wire['render'], target: string, headers: Record<string, string>, say: (text: string) => void): Promise<string> {
+  // Its answers are written to the local file, which would overwrite one
+  // that can't be read; and with any file left out, it would tune the
+  // others alone (policy.ts, layeredPolicy).
+  const read = layered ? layeredPolicy(repo) : undefined
+  const warning = read && unreadWarning(repo, read)
+  if (warning) return `shaver optimize can't save its changes. ${warning}`
   if (command !== ':shaver optimize') {
     const shown = proposal?.key === key ? proposal : undefined
     if (!shown) return NOTHING
