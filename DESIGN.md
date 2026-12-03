@@ -100,6 +100,14 @@ and a launcher whose checkout it moved runs again, once, from the new one. The
 launch waits for it, up to 2 minutes while another session finishes a reply,
 so it should return quickly otherwise; one that fails fails no launch.
 
+A command that never reaches the model runs the CLI as it is, with no
+prelaunch, no proxy started and no base URL added: `--version`, `--help`, and
+the subcommands that manage plugins, MCP servers (but `mcp serve`), sign-in
+and the install. A wrapper may run these for its own setup before each
+session, with a time limit; a prelaunch killed mid-restart would leave no
+proxy. Claude Code's command must be its first argument, and Codex's may
+follow only `-c` options; any other launch goes through the proxy.
+
 Whether or not requests are
 logged, every 4xx or 5xx answer from the upstream goes to `proxy.log` by its
 shape: the error's type, code and the parameter it names, and its length. Its

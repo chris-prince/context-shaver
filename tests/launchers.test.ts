@@ -428,3 +428,60 @@ test('node-wrapper: with no npm at all, it says so', () => {
   assert.equal(status, 1)
   assert.match(err, /Node 24 or newer is needed, and there is no npm to install it with/)
 })
+
+// A command that never reaches the model (a wrapper's `plugin list --json`, or
+// --version) runs the harness as it is: no prelaunch, no run-proxy, no base URL.
+
+function direct(launcher: string, harness: string, args: string[]) {
+  const root = checkout([launcher, 'node-wrapper'])
+  const log = path.join(root, 'ran')
+  fs.writeFileSync(path.join(root, 'co/bin/run-proxy'), `#!/bin/sh\necho run-proxy >>'${log}'\n`, { mode: 0o755 })
+  const prelaunch = script(path.join(root, 'prelaunch'), `echo prelaunch >>'${log}'`)
+  const real = script(path.join(root, `${harness}/${harness}`), `printf '%s\\n' "base=\${ANTHROPIC_BASE_URL-unset}" "$@"`)
+  const env = { [`SHAVER_REAL_${harness.toUpperCase()}_LOCATIONS`]: real, SHAVER_PRELAUNCH: prelaunch }
+  const r = run(root, launcher, args, env)
+  const ran = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []
+  return { ...r, ran }
+}
+
+test('claude-via-shaver: a wrapper\'s plugin commands, mcp, update, --version and --help run Claude Code as they are, with no prelaunch or proxy', () => {
+  for (const args of [['plugin', 'list', '--json'], ['plugin', 'marketplace', 'update', 'm'], ['mcp', 'list'], ['--version'], ['-p', '--help'], ['update']]) {
+    const { status, out, ran } = direct('claude-via-shaver', 'claude', args)
+    assert.equal(status, 0)
+    assert.deepEqual(out, ['base=unset', ...args], args.join(' '))
+    assert.deepEqual(ran, [], args.join(' '))
+  }
+})
+
+test('claude-via-shaver: sessions, mcp serve, and a prompt naming a command still go through the prelaunch and the proxy', () => {
+  for (const args of [[], ['-p', 'hi'], ['--resume', 'x'], ['mcp', 'serve'], ['-p', 'plugin'], ['-p', 'x', '--', '--version']]) {
+    const { status, out, ran } = direct('claude-via-shaver', 'claude', args)
+    assert.equal(status, 0)
+    assert.match(out[0], new RegExp(`^base=http://127\\.0\\.0\\.1:${PORT}/harness/claude`), args.join(' '))
+    assert.deepEqual(ran, ['prelaunch', 'run-proxy'], args.join(' '))
+  }
+})
+
+test('codex-via-shaver: a wrapper\'s mcp list after its -c flags, login, --version and --help run Codex as they are, with no prelaunch or proxy', () => {
+  for (const args of [
+    ['-c', 'model_provider=gw', '-c', 'model_providers.gw.base_url="https://gw/v1"', 'mcp', 'list', '--json'],
+    ['--config', 'model_catalog_json=x', 'plugin', 'list'],
+    ['-ckey=v', '--config=a=b', 'login'],
+    ['--version'],
+    ['exec', '--help'],
+  ]) {
+    const { status, out, ran } = direct('codex-via-shaver', 'codex', args)
+    assert.equal(status, 0)
+    assert.deepEqual(out, ['base=unset', ...args], args.join(' '))
+    assert.deepEqual(ran, [], args.join(' '))
+  }
+})
+
+test('codex-via-shaver: sessions, mcp-server, app-server, a -c value naming a command, and any other option before one still go through the proxy', () => {
+  for (const args of [[], ['exec', 'hi'], ['mcp-server'], ['app-server'], ['-c', 'mcp', 'hi'], ['-m', 'gpt', 'mcp', 'list'], ['--no-daemon', 'mcp', 'list'], ['exec', '--', '--help']]) {
+    const { status, out, ran } = direct('codex-via-shaver', 'codex', args)
+    assert.equal(status, 0)
+    assert.match(out[2], /^openai_base_url="http:\/\/127\.0\.0\.1/, args.join(' '))
+    assert.deepEqual(ran, ['prelaunch', 'run-proxy'], args.join(' '))
+  }
+})

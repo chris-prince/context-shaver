@@ -27,6 +27,33 @@ me=$(readlink -f "$0")
 bin=$(dirname "$me")
 die() { echo "codex-via-shaver: $*" >&2; exit 1; }
 
+# The subcommand: the first argument, past any -c/--config options, as a
+# wrapper puts those first. Nothing if any other option comes first, as its
+# value could be taken for the command.
+command_in() {
+  while (($#)); do
+    case $1 in
+      -c | --config) shift 2 || return 0 ;;
+      -c?* | --config=*) shift ;;
+      -*) return 0 ;;
+      *) printf %s "$1"; return 0 ;;
+    esac
+  done
+}
+
+# As in claude-via-shaver: a command that never reaches the model, such as
+# `mcp list --json`, which a wrapper runs for its own setup, or --version, runs
+# Codex as it is, with no prelaunch, no proxy and no base URL added.
+# mcp-server and app-server run sessions, and go through the proxy.
+direct=
+case $(command_in "$@") in
+  mcp | plugin | login | logout | update) direct=1 ;;
+esac
+for a in "$@"; do
+  [[ $a == -- ]] && break
+  case $a in --version | -V | --help | -h) direct=1 ;; esac
+done
+
 # SHAVER_PRELAUNCH names a program this runs first, as
 # `"$SHAVER_PRELAUNCH" --prelaunch codex`, so a launch through an alias or link
 # to this checkout can update it: it may move the checkout and restart a proxy
@@ -35,7 +62,7 @@ die() { echo "codex-via-shaver: $*" >&2; exit 1; }
 # checkout. A prelaunch that fails fails no launch.
 if [[ -n ${SHAVER_PRELAUNCHED:-} ]]; then
   unset SHAVER_PRELAUNCHED
-elif [[ -n ${SHAVER_PRELAUNCH:-} && ${1:-} != --stand-in ]]; then
+elif [[ -n ${SHAVER_PRELAUNCH:-} && ${1:-} != --stand-in && -z $direct ]]; then
   head=$(git -C "$bin" rev-parse HEAD 2>/dev/null) || head=
   "$SHAVER_PRELAUNCH" --prelaunch codex </dev/null || true
   [[ $(git -C "$bin" rev-parse HEAD 2>/dev/null || :) == "$head" ]] || SHAVER_PRELAUNCHED=1 exec "$me" "$@"
@@ -193,6 +220,8 @@ encode() {
   done
   printf %s "$out"
 }
+
+[[ -z $direct ]] || exec "${real[@]}" "$@"
 
 # As in claude-via-shaver: a proxy that can't start leaves Codex to run without
 # it, its arguments as given.
