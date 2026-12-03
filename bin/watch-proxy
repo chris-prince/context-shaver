@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Runs the proxy and records in <lifecycle log> how it exited: its code, or
+# the signal that killed it, even one it can't log itself (SIGKILL). bin/run-proxy
+# starts it in a session of its own (src/detach.ts). It's bash rather than a
+# second Node, at about 2 MB resident rather than 74 MB. It doesn't restart the
+# proxy. Lines hold process metadata only, as src/proxy-lifecycle.ts's do; the
+# proxy writes its own events there under the same run ID.
+#
+# usage: watch-proxy <lifecycle log> <reason> <node> <server.ts> [server args]
+set -uo pipefail
+file=$1 reason=$2
+shift 2
+umask 077
+run=$({ uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr '[:upper:]' '[:lower:]')
+export SHAVER_LIFECYCLE_LOG=$file SHAVER_LIFECYCLE_RUN=$run
+# A line of the log: the event, then its fields as JSON (numbers and fixed
+# words only, so nothing needs escaping). A write that fails is skipped.
+event() { printf '{"time":"%s","run":"%s","event":"%s"%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$SHAVER_LIFECYCLE_RUN" "$1" "${2-}" >>"$file" 2>/dev/null; }
+port=null
+for ((i = 1; i < $#; i++)); do [[ ${!i} == --port ]] && j=$((i + 1)) && port=${!j}; done
+
+trap '' HUP
+event launch ",\"watcher_pid\":$$,\"reason\":\"$reason\",\"port\":$port"
+"$@" &
+pid=$!
+event spawned ",\"pid\":$pid,\"watcher_pid\":$$"
+# Asked to stop, it passes that on as SIGTERM (bash starts a background job
+# with SIGINT ignored) and stays to record the exit.
+for s in INT TERM; do trap "event watcher_signal ',\"watcher_pid\":$$,\"signal\":\"SIG$s\"'; kill -TERM $pid 2>/dev/null" $s; done
+# A trapped signal ends a wait early, with the proxy still running.
+while :; do
+  wait $pid
+  status=$?
+  kill -0 $pid 2>/dev/null || break
+done
+if ((status > 128)); then
+  event exit ",\"pid\":$pid,\"watcher_pid\":$$,\"code\":null,\"signal\":\"SIG$(kill -l $((status - 128)))\""
+else
+  event exit ",\"pid\":$pid,\"watcher_pid\":$$,\"code\":$status,\"signal\":null"
+fi
+exit $status

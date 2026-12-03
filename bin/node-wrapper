@@ -7,12 +7,6 @@
 # name, and on a terminal asks which to install from; it uses none unasked.
 # With SHAVER_INSTALL_DEPS=1, it asks nothing and tries each of them in turn.
 #
-# With --nohup <log>, it starts Node in the background, apart from the
-# terminal, with its output appended to the log, and returns; any install comes
-# first, in the foreground, so it can still ask. (Backgrounded or redirected by
-# the caller, it could not: bash gives a script's background job no terminal to
-# read.)
-#
 # A version manager's shim (nodenv, asdf, mise) as `node` or `npm` picks the
 # version by the directory it runs in, where a file such as .node-version may
 # name one not installed. So a node that fails from the caller's directory is
@@ -24,13 +18,7 @@ repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 dir=$repo/proxy-data/node
 PATH=$dir/bin:$PATH
 die() { echo "node-wrapper: $*" >&2; exit 1; }
-log=
 auto=${SHAVER_INSTALL_DEPS:-}
-if [[ ${1:-} == --nohup ]]; then
-  [[ $# -ge 3 ]] || die "usage: node-wrapper [--nohup <log>] <node arguments>"
-  log=$2
-  shift 2
-fi
 
 # Sets $node to the path of a Node 24 or newer, as found from the caller's
 # directory or else this repo's.
@@ -128,9 +116,4 @@ if ! ok; then
   rm -f "$out"
   echo "node-wrapper: installed Node $("$node" -v)" >&2
 fi
-if [[ -n $log ]]; then
-  # Node restores SIGHUP's default, undoing nohup; the proxy ignores it itself.
-  nohup "$node" "$@" >>"$log" 2>&1 </dev/null &
-else
-  exec "$node" "$@"
-fi
+exec "$node" "$@"

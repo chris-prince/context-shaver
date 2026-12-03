@@ -106,6 +106,13 @@ shape: the error's type, code and the parameter it names, and its length. Its
 message stays out, since it can quote the request; with requests logged, the
 step events have the whole body.
 
+`bin/run-proxy` starts the proxy under `bin/watch-proxy`, in a session of its
+own, so a launcher cleaning up its process group doesn't take it down. Each
+run's start, readiness (with version), stop or drain asked, and exit (its code
+or signal, even SIGKILL) go to `proxy-data/proxy-lifecycle.jsonl` under a run
+ID, with request logging on or off; process metadata only. A run with no exit
+line lost its watcher too. The watcher doesn't restart the proxy.
+
 The port is 18787, or `SHAVER_PORT` if set; `bin/run-proxy`, every wrapper and
 `scripts/backfill-suggestions.ts` read it, so set it once (say in your shell
 profile) to move them all. When another program already has the port, the

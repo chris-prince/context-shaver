@@ -20,6 +20,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { zstdDecompressSync } from 'node:zlib'
 import { errorShape, hash, kinds, LOG_DIR, paramsOf, withReceivedDelta, writeDefs, writeLine, writeMessages, writePolicy } from './log.ts'
+import { logProxyLifecycle } from './proxy-lifecycle.ts'
 import { blocks, callIdsOf, clockNow, clockOf, heldTo, isPrompt, type ApiMsg, type Clock, type Conventions } from './items.ts'
 import type { Canonical, Content, Counted, Protocol, UsageReader, Wire } from './protocol.ts'
 import { MESSAGES } from './messages.ts'
@@ -137,8 +138,12 @@ if (unreported) {
   const file = path.join(stateDir, 'unreported.json')
   unreported.load(file)
   process.on('exit', () => unreported.save(file))
-  process.on('SIGINT', () => process.exit(130))
-  process.on('SIGTERM', () => process.exit(143))
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    process.on(signal, () => {
+      logProxyLifecycle('signal_received', { pid: process.pid, signal })
+      process.exit(code)
+    })
+  }
 }
 
 // A conversation's applied clock; the cache entries its answered requests
@@ -852,13 +857,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // keeps a web page from sending it: browsers send a custom header only after a
   // CORS check this proxy doesn't answer.
   if (req.method === 'POST' && url === '/shaver/shutdown' && req.headers['x-shaver'] === 'shutdown') {
+    logProxyLifecycle('shutdown_requested', { pid: process.pid })
     console.error('shaver: shutting down, as asked')
     return void res.end('stopping\n', () => process.exit(0))
   }
   // bin/run-proxy --when-idle asks this instead, to restart without cutting
   // off a reply or a summary fork; asked again, it's still the one drain.
   if (req.method === 'POST' && url === '/shaver/shutdown' && req.headers['x-shaver'] === 'drain') {
-    if (!draining) console.error(`shaver: draining, as asked: ${open - 1} other requests open, ${summaryForking.size} summary forks running`)
+    if (!draining) {
+      logProxyLifecycle('drain_requested', { pid: process.pid, open_requests: open - 1, summary_forks: summaryForking.size })
+      console.error(`shaver: draining, as asked: ${open - 1} other requests open, ${summaryForking.size} summary forks running`)
+    }
     draining = true
     return void res.end('draining\n')
   }
@@ -1433,6 +1442,7 @@ let open = 0
 let draining = false
 function drained(): void {
   if (!draining || open || summaryForking.size) return
+  logProxyLifecycle('drained', { pid: process.pid })
   console.error('shaver: drained, exiting')
   process.exit(0)
 }
@@ -1848,11 +1858,17 @@ const server = createServer((req, res) => {
 })
 // With port 0 the OS picks a free port as it binds; the line gives the one
 // taken.
+const requestedPort = Number(a.port)
 server.on('error', (err: NodeJS.ErrnoException) => {
+  logProxyLifecycle('bind_error', { pid: process.pid, port: requestedPort, code: err.code ?? null })
   if (err.code !== 'EADDRINUSE') throw err
   console.error(`shaver: ${inUse(a.port)}`)
   process.exit(1)
-}).listen(Number(a.port), '127.0.0.1', () => console.error(`shaver: version ${version}, listening on http://127.0.0.1:${(server.address() as AddressInfo).port}, forwarding to ${a.upstream}${passthrough ? ', passing every request through unmodified (SHAVER_MODE=passthrough)' : `${dropUnbound.on ? ', dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=1)' : dropUnbound.never ? ', never dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=0)' : ''}${codexBreakpoints ? '' : ', no explicit breakpoints on Codex (SHAVER_CODEX_BREAKPOINTS=0)'}`}${headerPrefix ? `, sending gateway headers ${headerPrefix}-* (SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX)` : ''}`))
+}).listen(requestedPort, '127.0.0.1', () => {
+  const port = (server.address() as AddressInfo).port
+  logProxyLifecycle('ready', { pid: process.pid, port, version })
+  console.error(`shaver: version ${version}, listening on http://127.0.0.1:${port}, forwarding to ${a.upstream}${passthrough ? ', passing every request through unmodified (SHAVER_MODE=passthrough)' : `${dropUnbound.on ? ', dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=1)' : dropUnbound.never ? ', never dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=0)' : ''}${codexBreakpoints ? '' : ', no explicit breakpoints on Codex (SHAVER_CODEX_BREAKPOINTS=0)'}`}${headerPrefix ? `, sending gateway headers ${headerPrefix}-* (SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX)` : ''}`)
+})
 
 function inUse(port: string) {
   return `port ${port} is in use by another program. Set SHAVER_PORT=NNNN to an available port number.`

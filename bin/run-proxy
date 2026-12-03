@@ -121,8 +121,15 @@ fi
 
 if ! up; then
   mkdir -p "$repo/proxy-data"
-  "$repo/bin/node-wrapper" --nohup "$repo/proxy-data/proxy.log" \
-    "$repo/src/server.ts" --port "$port" ${log[@]+"${log[@]}"}
+  reason=${action#--}
+  [[ -z ${updating-} && -z $stale ]] || reason=update
+  # Node's own path, any install done first, in the foreground, so it can
+  # still ask; then the watcher and the proxy, in a session of their own, apart
+  # from the terminal and from the caller's process group (detach.ts).
+  node=$("$repo/bin/node-wrapper" -p process.execPath)
+  "$node" "$repo/src/detach.ts" "$repo/proxy-data/proxy.log" \
+    "$repo/bin/watch-proxy" "$repo/proxy-data/proxy-lifecycle.jsonl" "${reason:-start}" \
+    "$node" "$repo/src/server.ts" --port "$port" ${log[@]+"${log[@]}"}
   for _ in $(seq 50); do up && break; sleep 0.1; done
   # The proxy's own reason, when it gave one (a port in use) as its last line;
   # the log is appended to, so an earlier run's line doesn't count.
