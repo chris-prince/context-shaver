@@ -21,7 +21,8 @@ const A = result('REFUSE', 140)
 
 // `policies`: the policy header of the report each request carried, with the
 // headers on (gateway.ts), `+` after it when the report has amounts.
-type Up = { url: string; bodies: string[]; policies: (string | undefined)[]; refuse: { on: boolean }; close(): void }
+// `cut.on`: each 200 is cut off after its status, before any usage.
+type Up = { url: string; bodies: string[]; policies: (string | undefined)[]; refuse: { on: boolean }; cut: { on: boolean }; close(): void }
 // The upstream's refusal of a request body, if it refuses it: by default, one
 // holding call c without a's result as sent.
 type Refusal = (raw: string) => string | undefined
@@ -30,6 +31,7 @@ async function upstream(refusal: Refusal = withoutA): Promise<Up> {
   const bodies: string[] = []
   const policies: (string | undefined)[] = []
   const refuse = { on: true }
+  const cut = { on: false }
   const server = createServer((req, res) => {
     let raw = ''
     req.on('data', (c) => (raw += c))
@@ -44,6 +46,7 @@ async function upstream(refusal: Refusal = withoutA): Promise<Up> {
       }
       const usage = { input_tokens: Math.round(raw.length / 4), output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (cut.on) return res.flushHeaders(), setTimeout(() => res.destroy(), 50)
       const event = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
       event('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], usage } })
       event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
@@ -56,7 +59,7 @@ async function upstream(refusal: Refusal = withoutA): Promise<Up> {
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   const { port } = server.address() as { port: number }
-  return { url: `http://127.0.0.1:${port}`, bodies, policies, refuse, close: () => server.close() }
+  return { url: `http://127.0.0.1:${port}`, bodies, policies, refuse, cut, close: () => server.close() }
 }
 
 // `log` is what the proxy has written to stderr, proxy.log's lines.
@@ -130,6 +133,12 @@ const lastFreeze = (dir: string) => {
 }
 const attempts = (f: any) => f.attempts.map((a: any) => `${a.sent} ${a.status}`)
 
+// Waits up to 2 s for proxy.log to match, as stderr can come after the reply.
+async function logged(p: Proxy, re: RegExp) {
+  for (let i = 0; i < 40 && !re.test(p.log()); i++) await new Promise((ok) => setTimeout(ok, 50))
+  assert.match(p.log(), re)
+}
+
 test('a refused shave freezes, sends the last shape, warns, and retries once worth it', async () => {
   const up = await upstream()
   const p = await proxy(up.url, undefined, { SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX: 'x-test' })
@@ -149,6 +158,7 @@ test('a refused shave freezes, sends the last shape, warns, and retries once wor
     assert.ok(!shaved.includes(A), 'the shave was tried first')
     assert.ok(frozen.includes(A) && frozen.includes('third'), 'then the last shape')
     assert.deepEqual(attempts(lastFreeze(p.dir)), ['shaved 400', 'frozen 200'])
+    await logged(p, /shaving frozen for \S+ \(\d+ tokens a request not saved\): type invalid_request_error/)
     assert.match(third.last, /^\[shaver\] Warning: shaving is paused for this session, and your context is \d+k tokens larger than it otherwise would be\.\n\nAt \d{1,2}:\d\d [AP]M on [A-Z][a-z]{2}\. \d{4}-\d\d-\d\d, the API refused a request that the shaver had modified, with this error:\nrefused for the test\n\n/, 'the warning ends the reply')
     assert.match(third.last, /report this problem at https:\/\/example\.test\/bugs and include/, 'SHAVER_BUG_REPORT_URL overrides the address')
     assert.match(third.last, /run \S+\/bin\/run-proxy --update to install it\.$/)
@@ -219,6 +229,37 @@ test("a refusal the last shape gets too freezes nothing, and the log says so", a
     const hash = up.policies[1]!.slice(0, -1)
     assert.match(hash, /^[0-9a-f]{12}$/)
     assert.deepEqual(up.policies.slice(count), [`${hash}+`, hash, 'frozen', 'frozen'])
+  } finally {
+    p.child.kill()
+    up.close()
+  }
+})
+
+// The last shape answered 200 but cut off before its usage: the freeze is
+// saved with the answer, so nothing is frozen, proxy.log says so rather than
+// that shaving was frozen, and the next request tries the shave again.
+test('a last shape whose answer is cut off freezes nothing, and the log says so', async () => {
+  const up = await upstream()
+  const p = await proxy(up.url)
+  try {
+    const msgs: any[] = [text('user', 'do it'), ...tool('a', A), ...tool('b', result('second', 5))]
+    await send(p, msgs.slice(0, 3))
+    await send(p, msgs)
+    msgs.push(...tool('c', result('third', 3)))
+    up.cut.on = true
+    const count = up.bodies.length
+    await send(p, msgs).catch(() => undefined)
+    assert.equal(up.bodies.length, count + 2, 'shaved, then the last shape')
+    await logged(p, /shaving not frozen for \S+: its answer was cut off/)
+    assert.doesNotMatch(p.log(), /shaving frozen/)
+    // 4: not frozen, so the shave is tried again: refused, then the last shape,
+    // answered whole, which freezes it.
+    up.cut.on = false
+    msgs.push(...tool('d', 'small'))
+    await send(p, msgs)
+    assert.equal(up.bodies.length, count + 4, 'the shave tried again')
+    assert.deepEqual(attempts(lastFreeze(p.dir)), ['shaved 400', 'frozen 200'])
+    await logged(p, /shaving frozen for /)
   } finally {
     p.child.kill()
     up.close()

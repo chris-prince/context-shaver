@@ -286,8 +286,10 @@ type Predicted = { chars: number; total: number; unmarked?: number; unbounded?: 
 // `retry`, a shave tried while frozen; or neither. `gap` is the tokens the shave
 // saves over the last shape, `differs` whether it changes it at all (so a
 // refused one has that shape to fall back on), `unfrozen` why a freeze ended,
-// and `frozen` the freeze to save once it's answered.
-type Freeze = { mode?: 'frozen' | 'retry'; gap: number; differs: boolean; unfrozen?: 'restart' | 'retry-worked'; frozen?: Frozen }
+// `frozen` the freeze to save once it's answered, and `freezes` the refusal
+// that set it, on the request whose answer is to save it first, so proxy.log
+// says it's frozen only when it's saved.
+type Freeze = { mode?: 'frozen' | 'retry'; gap: number; differs: boolean; unfrozen?: 'restart' | 'retry-worked'; frozen?: Frozen; freezes?: string }
 
 // Trims a request, given as the core's (protocol.ts). Only requests with tools
 // are trimmed: those are the main loop and subagents. Side requests (Claude
@@ -1084,8 +1086,11 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       up = await send(q.body, q)
       attempts.push({ sent: 'frozen', status: up.status })
       const refused = `${new Date().toISOString()} shaver: shaved request refused for ${p.key}, sent as the last that worked`
-      if (up.status === 200) console.error(`${refused}, shaving frozen (${p.freeze.gap} tokens a request not saved): ${errorShape(text)}`)
-      else console.error(`${refused}, answered ${up.status}, so nothing frozen: ${errorShape(text)}`)
+      // Frozen is logged where the freeze is saved, with the answer (answered).
+      if (up.status === 200) {
+        console.error(`${refused}: ${errorShape(text)}`)
+        q.freeze.freezes = errorShape(text)
+      } else console.error(`${refused}, answered ${up.status}, so nothing frozen: ${errorShape(text)}`)
       if (up.status !== 400) p = q
       else [text, shape] = [await up.text(), 'frozen']
     }
@@ -1149,6 +1154,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       }
       else {
         const q = p ?? resent
+        if (q) notFrozen(q, 'its answer was cut off')
         const u = usage.end().usage
         const provider = q ? q.provider : body?.provider
         const model = q?.model ?? body?.model ?? 'unknown'
@@ -1287,6 +1293,12 @@ async function answerOf(command: string, proto: Protocol, h: Harness | undefined
   return stats(proto, h, key, body)
 }
 
+// Logs that a freeze its request was to save isn't, as the answer it's saved
+// with never came whole.
+function notFrozen(p: Prepared, why: string): void {
+  if (p.freeze.freezes) console.error(`${new Date().toISOString()} shaver: shaving not frozen for ${p.key}: ${why}`)
+}
+
 // Records an answered request: its stats, cost and cache entries, the
 // conversation's state, any summary fork due and its log line.
 function answered(p: Prepared, usage: UsageReader, target: string, headers: Record<string, string>): void {
@@ -1302,6 +1314,7 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   // prompt and cached it (on sol a request after one that failed partway read
   // it all). Breakpoint caching isn't known to do the same.
   if (!u || !inputTokens) {
+    notFrozen(p, 'its answer had no usage')
     const state = p.proto.automatic ? load(p.key) : undefined
     if (state) save(p.key, { ...state, entries: Object.fromEntries(p.touched.map((h) => [h, now])) })
     return answeredBare(p.key, { time: p.sent.time, model: p.model, ...(p.provider && { provider: p.provider }), why: 'no usage' }, p.logLine && { dir: p.logDir!, line: p.logLine })
@@ -1323,6 +1336,7 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   const check = p.summaryFork && (draining ? { skip: 'draining' as const } : summaryForking.has(p.key) ? { skip: 'in-flight' as const } : reply?.ended === false ? { skip: 'turn-continues' as const } : p.summaryFork(textTokens(p.sent, next.tokens)))
   const due = check && !('skip' in check) ? check : undefined
   save(p.key, { applied: p.applied, entries, thinking: { ...p.thinking, ...thinkingOf(u, content), ...(c && billedThinking(p.messages, c.reasoning)) }, thinkingAfter: { ...p.thinkingAfter, ...thinkingAfter }, calls: c && Object.fromEntries(c.calls), summarized: p.summarized, merged: p.merged, offered: due?.current ?? p.offered, skillList: p.skillList, frozen: p.freeze.frozen, ...p.refusals })
+  if (p.freeze.freezes) console.error(`${new Date().toISOString()} shaver: shaving frozen for ${p.key} (${p.freeze.gap} tokens a request not saved): ${p.freeze.freezes}`)
   // A reply with no text leaves the instructions where they'd go without one.
   if (due) void summarize(p, due, target, headers, reply?.text.some((t) => t.trim()) ? reply.text : undefined)
   if (p.logDir && p.logLine) writeLine(p.logDir, { ...withReceivedDelta(p.logDir, p.logLine), ...usageFields(u), ...(attribution !== undefined && { attribution }), ...(served && { served }), ...(transformations && { inputTransformations: transformations }), ...(check && { summaryCheck: due ? 'sent' : check }) })
