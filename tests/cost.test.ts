@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { add, cost, spent, without, type Usage } from '../src/cost.ts'
+import { add, cost, shown, spent, without, type Usage } from '../src/cost.ts'
 import { lifetimeMs, modelOf } from '../src/models.ts'
 import { render, type Stats } from '../src/stats.ts'
 
@@ -61,7 +61,29 @@ test('5-minute writes, long prompts and unknown models', () => {
   const terra = (n: number) => spent('gpt-6.1-terra', undefined, { input_tokens: n, output_tokens: 1000 })
   assert.ok(Math.abs(terra(272_000) - (272_000 * 1 + 1000 * 5) / 1e6) < 1e-12)
   assert.ok(Math.abs(terra(300_000) - (300_000 * 2 + 1000 * 7.5) / 1e6) < 1e-12)
-  assert.equal(cost([{ stats: at(0, 1000, 0, 'm'), usage: usage(0, 0, 1000) }], HOUR), undefined)
+  // A conversation with no priced request has no cost to show.
+  const unknown = cost([{ stats: at(0, 1000, 0, 'm'), usage: usage(0, 0, 1000) }], HOUR)
+  assert.equal(unknown!.unpriced, 1)
+  assert.equal(shown(unknown), undefined)
+})
+
+test('a request with no price adds no dollars, and the requests after it cost what they would have', () => {
+  const lines = (model: string) => [
+    { stats: at(0, 20_000, 0), usage: usage(0, 0, 20_000, 500) },
+    { stats: at(1, 12_000, 9000, model), usage: usage(0, 5000, 7000, 500) },
+    { stats: at(2, 13_000, 9000), usage: usage(0, 12_000, 1000, 500) },
+    { stats: at(40, 14_000, 9000), usage: usage(0, 0, 14_000, 500) },
+  ]
+  const all = lines('claude-opus-5-5')
+  const mixed = cost(lines('m'), HOUR)!
+  const before = cost(all.slice(0, 1), HOUR)!
+  const through = cost(all.slice(0, 2), HOUR)!
+  const whole = cost(all, HOUR)!
+  // The priced conversation, less the request whose model has no price.
+  for (const k of ['actual', 'without'] as const) assert.ok(Math.abs(mixed[k] - (whole[k] - (through[k] - before[k]))) < 1e-12, k)
+  assert.deepEqual([mixed.priced, mixed.unpriced], [3, 1])
+  assert.deepEqual(shown(mixed), mixed)
+  assert.deepEqual(mixed.context, whole.context)
 })
 
 test("a request's 5-minute breakpoints make a 7-minute gap cold", () => {
@@ -85,7 +107,9 @@ test('adding a request at a time gives the same cost as the whole journal', () =
   let c = add({ without: 0, actual: 0, saved: {}, compactions: 0, waitMs: 0 }, undefined, lines[0].stats, lines[0].usage, HOUR)
   for (let i = 1; i < lines.length; i++) c = add(c, lines[i - 1].stats, lines[i].stats, lines[i].usage, HOUR)
   assert.deepEqual(c, cost(lines, HOUR))
-  assert.equal(add(c, lines[2].stats, at(3, 13_000, 9000, 'm'), usage(0, 13_000, 0), HOUR), undefined)
+  // One whose model has no price is counted, and adds no dollars.
+  const unpriced = add(c, lines[2].stats, at(3, 13_000, 9000, 'm'), usage(0, 13_000, 0), HOUR)!
+  assert.deepEqual([unpriced.actual, unpriced.without, unpriced.unpriced], [c!.actual, c!.without, 1])
 })
 
 test("past the compaction's limit the client compacts, keeping the base and some of the rest", () => {

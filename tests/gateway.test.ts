@@ -49,6 +49,12 @@ test("a summary fork is cost and negative saving under the policy; an unpriced a
   assert.deepEqual(u.report('s'), report('hash1', '0.05000000', '-0.05000000'))
   u.accrue('s', 'opus', 'frozen', cost(1, 1), undefined)
   assert.deepEqual(u.report('s'), report('frozen'))
+  // An answer counted as unpriced has no amounts, though it added $0; the
+  // priced one after it has its own.
+  u.accrue('s', 'm', 'hash1', cost(1, 1), { ...cost(1, 1), unpriced: 1 })
+  assert.deepEqual(u.report('s'), report('hash1', undefined, undefined, 'm'))
+  u.accrue('s', 'opus', 'hash1', { ...cost(1, 1), unpriced: 1 }, { ...cost(1.5, 1.2), unpriced: 1 })
+  assert.deepEqual(u.report('s'), report('hash1', '0.20000000', '0.30000000'))
   u.accrue(undefined, 'opus', 'hash1', cost(0, 0), cost(1, 1))
   u.refused(undefined, 'opus', 'hash1')
   assert.deepEqual(u.report('s'), {})

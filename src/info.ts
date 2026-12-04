@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { counted, render, SUMMARIES, unpriced, type Forks, type Stats } from './stats.ts'
 import { bareLines, history, latest, sessionOf } from './journal.ts'
-import { addBare, cost, type Cost } from './cost.ts'
+import { addBare, cost, shown, type Cost } from './cost.ts'
 import type { Summary } from './summary.ts'
 
 // A conversation's records (summary.ts), how many of the oldest the memoir
@@ -171,7 +171,12 @@ const toolSearchValue = (v: string | undefined) => (v === undefined ? 'unknown' 
 // one answering that nothing was complete, empty; and the rest dropped: a
 // record replaced or no longer fitting the messages, or one from before
 // outcomes were counted.
-export function infoText(key: string, version: string, policy: string, s: Stats, estimated: boolean, c: Cost | undefined, sums: Summaries, summarized: number, live: Live, others: Other[] = []): string {
+export function infoText(key: string, version: string, policy: string, s: Stats, estimated: boolean, whole: Cost | undefined, sums: Summaries, summarized: number, live: Live, all: Other[] = []): string {
+  // A conversation with no priced request shows no cost (shown); one with
+  // some leaves out the rest, which a warning counts.
+  const c = shown(whole)
+  const others = all.map((o) => ({ ...o, cost: shown(o.cost) }))
+  const omitted = c ? [c, ...others.flatMap((o) => o.cost ?? [])].reduce((n, o) => n + (o.unpriced ?? 0), 0) : 0
   const session = c && others.reduce((t, o) => (o.cost ? plus(t, withForks(o.cost, o.spent)) : t), withForks(c, sums.spent))
   const applied = Math.min(summarized, live.valid)
   const pending = live.valid - applied + (live.inFlight ? 1 : 0)
@@ -186,6 +191,7 @@ export function infoText(key: string, version: string, policy: string, s: Stats,
   const warnings = [
     ...(live.unread ?? []),
     ...(c ? unpricedOf(others) : []),
+    ...(omitted ? [`Costs omit ${counted(omitted, 'request')} whose model had no price when it was made.`] : []),
     ...(live.missed ? [`Since shaver started, the journal missed ${counted(live.missed, 'request')}; see proxy.log.`] : []),
     ...(live.ignoredMarks ? [`The server ignored the explicit breakpoints on ${counted(live.ignoredMarks, 'request')}, reading the cache only as far as without them; see scripts/audit.ts.`] : []),
     ...(live.searchOff ? [`Tool deferral disabled. Set ENABLE_TOOL_SEARCH=true and restart Claude to fix it. Your current value is: ${toolSearchValue(s.toolSearchEnv)}`] : []),

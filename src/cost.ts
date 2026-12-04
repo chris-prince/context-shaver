@@ -67,7 +67,20 @@ export type Context = { rest: number; client: number; cached: number }
 // trim (BASE's, and stats.ts, removedByType's); the compactions the proxy
 // saved, and the time they'd have taken. `removed` is the tokens each type
 // of trim has taken out so far.
-export type Cost = { without: number; actual: number; saved: Record<string, number>; compactions: number; waitMs: number; context?: Context; removed?: Record<string, number> }
+// `priced` and `unpriced` count the requests whose model had a price when
+// made and those whose model had none, which add nothing to the dollars.
+export type Cost = { without: number; actual: number; saved: Record<string, number>; compactions: number; waitMs: number; context?: Context; removed?: Record<string, number>; priced?: number; unpriced?: number }
+
+// Prices of 0, for a request whose model has none: it adds no dollars, but the
+// prompt without the shaver still grows, caches and compacts with it, so the
+// requests after it are priced against the right prompt.
+const NO_PRICE: Price = { input: 0, output: 0, read: 0 }
+
+// A cost with one more request counted as priced or not.
+const tally = (c: Cost, priced: boolean): Cost => (priced ? { ...c, priced: (c.priced ?? 0) + 1 } : { ...c, unpriced: (c.unpriced ?? 0) + 1 })
+
+// A cost to show: none where it has requests but none of them priced.
+export const shown = (c: Cost | undefined): Cost | undefined => (c && (c.priced || !c.unpriced) ? c : undefined)
 
 // A base shave's tokens: its bytes at the base's tokens a byte.
 const shaved = (s: Stats, bytes = 0) => (s.defs && bytes ? ((s.tokens[s.defs.key] ?? 0) * bytes) / (s.defs.systemPrompt + s.defs.tools) : 0)
@@ -149,11 +162,13 @@ export function spent(model: string, provider: string | undefined, u: Usage, ent
 
 // The cost so far with a request's added, given the stats it leaves, the stats
 // before it, its usage, and whether the request after it is the client's
-// compaction; none once a request's model has no price.
+// compaction. A request whose model has no price adds no dollars (NO_PRICE),
+// searches included, and is counted as unpriced.
 export function add(c: Cost | undefined, prev: Stats | undefined, s: Stats, u: Usage, ttlMs: number, compactsNext = false): Cost | undefined {
   let m = modelFor(s)
-  const p = m.price
-  if (!c || !p) return undefined
+  if (!c) return undefined
+  const p = m.price ?? NO_PRICE
+  const search = m.price ? searches(u) : 0
   // The TTL the proxy's cache model used for the request (server.ts, prepare).
   const ttl = lifetimeMs(s.ttl ?? m.ttl, ttlMs)
   const actual: Tokens = { uncached: u.input_tokens, reads: u.cache_read_input_tokens ?? 0, writes: u.cache_creation_input_tokens ?? 0, output: u.output_tokens ?? 0 }
@@ -222,15 +237,19 @@ export function add(c: Cost | undefined, prev: Stats | undefined, s: Stats, u: U
   }
   if (wo.compacted) for (const t in removed) removed[t] *= keptShare(m.compaction!)
   // Searches cost the same with the shaver or without, so they save nothing.
-  return {
-    without: c.without + withoutAll + searches(u),
-    actual: c.actual + actualRequest + searches(u),
-    saved,
-    compactions: c.compactions + (wo.compacted ? 1 : 0),
-    waitMs: c.waitMs + (wo.compacted ? m.compaction!.ms : 0),
-    context: wo.context,
-    removed,
-  }
+  return tally(
+    {
+      ...c,
+      without: c.without + withoutAll + search,
+      actual: c.actual + actualRequest + search,
+      saved,
+      compactions: c.compactions + (wo.compacted ? 1 : 0),
+      waitMs: c.waitMs + (wo.compacted ? m.compaction!.ms : 0),
+      context: wo.context,
+      removed,
+    },
+    !!m.price,
+  )
 }
 
 // The cost of the requests each stats line follows, given as each line's stats
@@ -247,21 +266,22 @@ export function cost(lines: Iterable<{ stats: Stats; usage?: Usage; resent?: tru
 }
 
 // The cost so far with a resent request's added (journal.ts): sent as it
-// came, it cost what it would have without the proxy. None once a request's
-// model has no price, as with add.
+// came, it cost what it would have without the proxy. Nothing, counted as
+// unpriced, for a model with no price, as with add.
 export function addResent(c: Cost | undefined, s: Stats, u: Usage): Cost | undefined {
-  if (!c || !modelFor(s).price) return undefined
+  if (!c) return undefined
   const v = spent(s.model, s.provider, u, s.modelEntry)
-  return { ...c, without: c.without + v, actual: c.actual + v }
+  return tally({ ...c, without: c.without + v, actual: c.actual + v }, !!modelFor(s).price)
 }
 
 // The cost so far with a bare line's request added (journal.ts): sent as it
 // came or cut off, it's counted as costing what it would have without the
-// proxy, at its own model, as a summary fork is; nothing for one with no price.
+// proxy, at its own model, as a summary fork is; nothing, counted as unpriced,
+// for one with no price.
 export function addBare(c: Cost | undefined, b: { model: string; provider?: string; usage?: Usage; modelEntry?: Entry }): Cost | undefined {
   if (!c || !b.usage) return c
   const v = spent(b.model, b.provider, b.usage, b.modelEntry)
-  return { ...c, without: c.without + v, actual: c.actual + v }
+  return tally({ ...c, without: c.without + v, actual: c.actual + v }, !!modelFor({ model: b.model, provider: b.provider, modelEntry: b.modelEntry }).price)
 }
 
 // What add reads of the stats before a request, copied, since a journal's

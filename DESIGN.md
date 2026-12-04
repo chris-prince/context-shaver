@@ -763,6 +763,9 @@ specific: a creator (`openai`), its `families` (`gpt-sol`), and their `models`
   creator's settings, but no price. Names are matched without case, with `.`,
   `_`, `/` and `-` alike, and by their end, so a router's name
   (`openai/gpt-6.2-sol`) finds its model.
+- A request whose model has no price when it's made adds nothing to the cost
+  or savings, and `shaver info` warns how many it left out; the requests after
+  it are priced as usual. A conversation with no priced request shows no cost.
 
 Each layer works out a model's values on its own first, model over family over
 creator, and then the layers are taken in order, field by field, nested

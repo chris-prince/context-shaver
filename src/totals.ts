@@ -9,14 +9,14 @@
 //
 // Not counted: requests that weren't journaled (side requests without tools,
 // and requests cut off, before 2026-10-24; Claude Code's suggestion-mode
-// requests before 2026-10-23), and a
-// conversation's requests after one whose model has no price, where its cost
-// stops, as in its info.
+// requests before 2026-10-23), and the dollars of requests whose model had no
+// price when made (cost.ts), which are counted as requests.
 
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { add, addResent, before, spent, type Cost } from './cost.ts'
 import { bareLines, forks as forksOf, history } from './journal.ts'
+import { modelFor } from './models.ts'
 import { costLines, counted, money, SUMMARIES, type Stats } from './stats.ts'
 
 type Sum = { conversations: Set<string>; requests: number; without: number; actual: number; saved: Record<string, number>; compactions: number; waitMs: number }
@@ -38,7 +38,7 @@ export function totals(stateDir: string, ttlMs: number): string {
     }
   }
   let first: string | undefined
-  let stopped = 0
+  let unpriced = 0
   let unreadable = 0
   const files = readdirSync(stateDir).filter((f) => f.endsWith('.journal.jsonl'))
   for (const f of files) {
@@ -51,7 +51,7 @@ export function totals(stateDir: string, ttlMs: number): string {
     try {
       for (const { stats: s, usage: u, resent, compactsNext } of history(file)) {
         const next = u && c ? (resent ? addResent(c, s, u) : add(c, prev, s, u, ttlMs, compactsNext)) : c
-        if (c && !next) stopped++
+        if (next && (next.unpriced ?? 0) > (c?.unpriced ?? 0)) unpriced++
         const d = { requests: s.requests - (prev?.requests ?? 0) }
         count(key, s.model, next && c ? { ...d, without: next.without - c.without, actual: next.actual - c.actual, saved: Object.fromEntries(Object.entries(next.saved).map(([t, n]) => [t, n - (c!.saved[t] ?? 0)])), compactions: next.compactions - c.compactions, waitMs: next.waitMs - c.waitMs } : d)
         if (!first || s.first < first) first = s.first
@@ -67,6 +67,7 @@ export function totals(stateDir: string, ttlMs: number): string {
       }
       for (const b of bareLines(file)) {
         const v = b.usage ? spent(b.model, b.provider, b.usage, b.modelEntry) : 0
+        if (b.usage && !modelFor(b).price) unpriced++
         count(key, b.model, { without: v, actual: v })
       }
     } catch {
@@ -102,7 +103,7 @@ export function totals(stateDir: string, ttlMs: number): string {
     })
   }
   const notes = [
-    ...(stopped ? [`${counted(stopped, 'session')} stopped at a model with no price`] : []),
+    ...(unpriced ? [`${counted(unpriced, 'request')} whose model had no price when it was made`] : []),
     ...(unreadable ? [`${counted(unreadable, 'journal')} couldn't be read`] : []),
     "side requests and requests cut off before 2026-10-24, and suggestion-mode requests before 2026-10-23, weren't journaled",
   ]

@@ -92,11 +92,11 @@ export class Unreported {
   }
 
   // An answer's report, once it's complete or cut off: sent in state
-  // `policy`, its conversation's cost went from `was` to `now`. A cost
-  // undefined (a model with no price, cost.ts) gives a report with no
-  // amounts.
+  // `policy`, its conversation's cost went from `was` to `now`. An answer
+  // counted as unpriced (a model with no price, cost.ts) gives a report with
+  // no amounts, so a gateway can tell it from one that cost nothing.
   accrue(session: string | undefined, model: string, policy: string, was: Cost | undefined, now: Cost | undefined): void {
-    const amounts = was && now ? { cost: now.actual - was.actual, savings: now.without - now.actual - (was.without - was.actual) } : {}
+    const amounts = was && now && (now.unpriced ?? 0) === (was.unpriced ?? 0) ?{ cost: now.actual - was.actual, savings: now.without - now.actual - (was.without - was.actual) } : {}
     this.push(session, { version: this.version, model, policy, ...amounts })
   }
 

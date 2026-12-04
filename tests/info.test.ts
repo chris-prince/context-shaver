@@ -79,6 +79,18 @@ test("shaver info's costs are the session's, with a note first saying what they 
   assert.doesNotMatch(infoText('k', 'v', 'p', s, false, cost(1), sums, 0, { valid: 0 }), /Includes/)
 })
 
+test("requests whose model had no price are left out of the costs and counted in a warning; a conversation with none priced shows no cost", () => {
+  const sums = { chain: [], spent: 0, requests: 0 }
+  const part = { ...cost(1), priced: 3, unpriced: 2 }
+  const none = { without: 0, actual: 0, saved: {}, compactions: 0, waitMs: 0, unpriced: 4 }
+  const out = infoText('k', 'v', 'p', s, false, part, sums, 0, { valid: 0 }, [{ key: 'h', stats: s, cost: { ...cost(2), priced: 1, unpriced: 1 }, spent: 0 }, { key: 'u', stats: s, cost: none, spent: 0 }])
+  assert.match(out, /\$3\.00 actual/)
+  const warnings = out.slice(out.indexOf('WARNINGS')).replace(/\n    /g, ' ')
+  assert.match(warnings, /Costs omit 1 conv, which may have been trimmed inefficiently\./)
+  assert.match(warnings, /Costs omit 3 requests whose model had no price when it was made\./)
+  assert.doesNotMatch(infoText('k', 'v', 'p', s, false, none, sums, 0, { valid: 0 }), /Shaver Summary/)
+})
+
 test("a conversation going on from one in another session brings that session's in", () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'info-'))
   for (const k of ['claude-old-main-aaaa', 'claude-old-main-bbbb', 'claude-old-ag1-cccc', 'claude-new-main-bbbb', 'claude-new-main-dddd', 'claude-other-main-bbbb']) appendFileSync(path.join(dir, `${k}.journal.jsonl`), '')
