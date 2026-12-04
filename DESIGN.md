@@ -159,6 +159,18 @@ listed registry in turn. Being a variable, it reaches the install through
 Deleting `proxy-data/node` makes the next run install the newest 24.x.
 `bin/run-proxy` starts the proxy through it.
 
+Node's `fetch` ignores `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` unless
+`NODE_USE_ENV_PROXY=1` is set, where curl, git, pip and most other tools
+follow them. So where one of them is set, as on a machine that reaches the
+internet only through a proxy, `bin/node-wrapper` sets `NODE_USE_ENV_PROXY=1`
+for the Node it runs. A `NODE_USE_ENV_PROXY` already set is left as it is, so
+`NODE_USE_ENV_PROXY=0` keeps them off. Whenever it is on, `localhost`,
+`127.0.0.1` and `[::1]` go into `NO_PROXY`, since Node doesn't leave loopback
+out on its own. The proxy's calls out then go through that proxy, as the
+client's own would without context-shaver: the price feed's, and the API's
+when the upstream is reached that way; an upstream on loopback, as a local
+gateway, is reached directly.
+
 Where `node` and `npm` are a version manager's shims (nodenv, asdf, mise),
 they pick the version by the directory they run in, and a `.node-version` there
 may name one not installed. So a `node` that fails from the caller's directory
@@ -792,7 +804,8 @@ which lists new models and price changes within days. It checks only while it
 has requests, at most once a day, in the background, so no request waits on
 it. The check is a plain GET with an ETag, sending nothing about your requests;
 the download and the time of the next check are kept in
-`proxy-data/price-feed/`.
+`proxy-data/price-feed/`. Behind a proxy that `HTTPS_PROXY` names, the check
+goes through it ([Node](#node)).
 
 From the file it keeps OpenAI's and Anthropic's own chat models with input,
 output and cache-read prices, and their prices for prompts over 272K tokens.

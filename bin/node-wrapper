@@ -116,4 +116,30 @@ if ! ok; then
   rm -f "$out"
   echo "node-wrapper: installed Node $("$node" -v)" >&2
 fi
+
+# Node's fetch and http ignore HTTP_PROXY, HTTPS_PROXY and NO_PROXY unless
+# NODE_USE_ENV_PROXY=1, where curl, git, pip and most other tools follow them,
+# so behind a proxy they name every call out of the machine fails: the price
+# feed's, and the API's when it is reached that way. Where one of them is set,
+# this turns them on, unless NODE_USE_ENV_PROXY is already set (0 keeps them
+# off). Whenever they are on, it adds loopback to NO_PROXY, which Node doesn't
+# leave out on its own: the proxy listens there, and an upstream named there,
+# as a local gateway, is reached directly. Node matches an IPv6 host only in
+# brackets. Loopback goes on the end of each of NO_PROXY and no_proxy that is
+# set, and into a new NO_PROXY only when neither is, as one made beside a
+# no_proxy could hide its hosts from a Node that reads NO_PROXY first. A Node
+# too old to know the variable ignores it. Set here, after any install, so
+# npm's own proxy handling is left as it was.
+if [[ -n ${HTTP_PROXY:-}${HTTPS_PROXY:-}${http_proxy:-}${https_proxy:-} ]]; then
+  [[ -n ${NODE_USE_ENV_PROXY+x} ]] || export NODE_USE_ENV_PROXY=1
+fi
+if [[ ${NODE_USE_ENV_PROXY:-} == 1 ]]; then
+  loopback=localhost,127.0.0.1,[::1]
+  if [[ -z ${NO_PROXY:-}${no_proxy:-} ]]; then
+    export NO_PROXY=$loopback
+  else
+    [[ -z ${NO_PROXY:-} ]] || export NO_PROXY=$NO_PROXY,$loopback
+    [[ -z ${no_proxy:-} ]] || export no_proxy=$no_proxy,$loopback
+  fi
+fi
 exec "$node" "$@"

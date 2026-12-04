@@ -5,6 +5,7 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -427,6 +428,67 @@ test('node-wrapper: with no npm at all, it says so', () => {
   const { status, err } = run(root, 'node-wrapper', ['-p', '1'], { PATH: tools })
   assert.equal(status, 1)
   assert.match(err, /Node 24 or newer is needed, and there is no npm to install it with/)
+})
+
+// node-wrapper and HTTP(S)_PROXY: a Node it runs fetches a host that doesn't
+// resolve and servers on loopback (as localhost, 127.0.0.1 and [::1]), with HTTP_PROXY naming a fake proxy here
+// that answers everything itself. An answer from the fake proxy means the
+// fetch went through it; an error on the other host means it went direct.
+// Node's fetch tunnels even http:// through a proxy with CONNECT, so the fake
+// one accepts the tunnel and answers the request inside it. Run without
+// blocking, as the servers answer from this process.
+
+async function viaProxy(env: Record<string, string>) {
+  const listen = (answer: string, host = '127.0.0.1') => new Promise<http.Server>((resolve) => {
+    const s = http.createServer((_, res) => res.end(answer))
+    s.on('connect', (_, socket) => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      s.emit('connection', socket)
+    })
+    s.listen(0, host, () => resolve(s))
+  })
+  const [proxy, local, local6] = await Promise.all([listen('proxy'), listen('direct'), listen('direct', '::1')])
+  const port = (s: http.Server) => (s.address() as { port: number }).port
+  const root = checkout(['node-wrapper'])
+  const script = `const get = (u) => fetch(u, { signal: AbortSignal.timeout(5000) }).then((r) => r.text(), () => 'error')
+Promise.all(process.argv.slice(1).map(get)).then((a) => console.log(JSON.stringify([...a, process.env.NO_PROXY ?? null, process.env.no_proxy ?? null])))`
+  try {
+    const out = await new Promise<string>((resolve, reject) => {
+      const child = spawn(path.join(root, 'co/bin/node-wrapper'), ['-e', script, 'http://context-shaver-test.invalid/', `http://localhost:${port(local)}/`, `http://127.0.0.1:${port(local)}/`, `http://[::1]:${port(local6)}/`], {
+        cwd: REPO, stdio: ['ignore', 'pipe', 'inherit'],
+        env: { PATH: process.env.PATH!, HOME: root, HTTP_PROXY: `http://127.0.0.1:${port(proxy)}`, ...env },
+      })
+      let s = ''
+      child.stdout.on('data', (d) => (s += d))
+      child.on('error', reject)
+      child.on('close', (code) => (code === 0 ? resolve(s) : reject(new Error(`node-wrapper exited ${code}`))))
+    })
+    const [outside, ...rest] = JSON.parse(out)
+    const [NO_PROXY, no_proxy] = rest.splice(-2)
+    return { outside, loopback: [...new Set(rest)].join(), NO_PROXY, no_proxy }
+  } finally {
+    proxy.close()
+    local.close()
+    local6.close()
+  }
+}
+
+test('node-wrapper: with HTTP_PROXY set, Node fetches through it, but loopback directly', async () => {
+  assert.deepEqual(await viaProxy({}), { outside: 'proxy', loopback: 'direct', NO_PROXY: 'localhost,127.0.0.1,[::1]', no_proxy: null })
+  // One already given keeps its hosts, with loopback added after them; a
+  // no_proxy alone gets no NO_PROXY beside it, which could hide its hosts.
+  assert.deepEqual(await viaProxy({ no_proxy: '.example.org' }),
+    { outside: 'proxy', loopback: 'direct', NO_PROXY: null, no_proxy: '.example.org,localhost,127.0.0.1,[::1]' })
+  assert.deepEqual(await viaProxy({ NO_PROXY: '.example.com', no_proxy: '.example.org' }),
+    { outside: 'proxy', loopback: 'direct', NO_PROXY: '.example.com,localhost,127.0.0.1,[::1]', no_proxy: '.example.org,localhost,127.0.0.1,[::1]' })
+})
+
+test('node-wrapper: NODE_USE_ENV_PROXY=1 already set still gets loopback left out', async () => {
+  assert.deepEqual(await viaProxy({ NODE_USE_ENV_PROXY: '1' }), { outside: 'proxy', loopback: 'direct', NO_PROXY: 'localhost,127.0.0.1,[::1]', no_proxy: null })
+})
+
+test('node-wrapper: NODE_USE_ENV_PROXY=0 keeps Node off the proxy, and NO_PROXY as it was', async () => {
+  assert.deepEqual(await viaProxy({ NODE_USE_ENV_PROXY: '0' }), { outside: 'error', loopback: 'direct', NO_PROXY: null, no_proxy: null })
 })
 
 // A command that never reaches the model (a wrapper's `plugin list --json`, or
