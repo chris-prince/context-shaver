@@ -46,7 +46,7 @@ import { unreadWarning } from './unread.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
 import { checks, contentsFrozen, newRequest } from './memo.ts'
 import { lifetimeMs, modelFilesInUse, modelOf, recorded, ROOT } from './models.ts'
-import { feed } from './feed.ts'
+import { feed, feedWarning } from './feed.ts'
 import { infoText, journaled, journalIn, othersOf, summariesFrom, summariesIn, type Outcome, type Summaries } from './info.ts'
 import { anchored, apply, counting, entriesOf, freedSystem, decide, liveEnd, markedSystem, markedTtl, positionsOf, prefixesOf, reachOf, readThrough, seedOf, wholeSeedOf, fullyTrimmed, trimmedInTurn, settledEnd, TEXT_TOKENS, JOINED, transitions, trimmedEnd, unboundIn, type Decision, type Thinking } from './trim.ts'
 import { arcsPastEnd, chainBreak, coveredBy, summaryForkOf, instructions, mergedOf, nothingComplete, recordOf, rejectionOf, salvagedOf, startsOf, summarized, turnsOf, validChain, type ForkSkip, type SummaryFork, type Summary, type Turn } from './summary.ts'
@@ -635,7 +635,7 @@ function stats(proto: Protocol, h: Harness | undefined, key: string, body: Canon
   const sums = loadSummaries(key)
   const valid = validChain(sums.chain, sent.messages, idsOf(key, sent.messages, false).turns).length
   const searchOff = h?.name === 'claude' && !searchOn(body, proto.searchTool)
-  const live = { valid, inFlight: summaryForking.has(key), missed, ignoredMarks: ignoredMarks(journalOf(key)), searchOff, unread: [unread, modelsUnread()].filter((w) => !!w) as string[] }
+  const live = { valid, inFlight: summaryForking.has(key), missed, ignoredMarks: ignoredMarks(journalOf(key)), searchOff, unread: [unread, modelsUnread()].filter((w) => !!w) as string[], feed: prices && feedWarning(repo, a.dir) }
   const others = othersOf(stateDir, key, currentOf)
   if (s) return infoText(key, version, policyId, s, false, c, sums, load(key)?.summarized ?? 0, live, others)
   const described = describe(sent, { tools: 0, reasoning: 0 }, new Date().toISOString(), false, h?.conventions ?? NO_CONVENTIONS, h?.alwaysLoaded)

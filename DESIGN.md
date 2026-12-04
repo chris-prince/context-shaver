@@ -817,7 +817,10 @@ When a check fails, the last `models.remote.json` stays in use. After no
 answer, a timeout (30s) or a 5xx, the next check comes after an hour, then
 2, 4, 8 and 16 hours, then once a day; after a 4xx, or a download with no
 usable prices, after a day. Each wait is moved by up to ±20% at random, so
-proxies that failed together don't try again together.
+proxies that failed together don't try again together. Each failure is a line
+in `proxy-data/proxy.log` with its error, and `shaver info` warns from the
+second in a row, or the first when none has downloaded yet, with the count,
+how long, and the last error.
 
 ## What it trims
 

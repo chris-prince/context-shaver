@@ -734,9 +734,10 @@ export function render(s: Stats, session: string, estimated = false, cost?: Cost
   for (const d of Object.keys(byDay).map(Number).filter((d) => d > 0).sort((a, b) => a - b)) out.push(row(`${d} day${d !== 1 ? 's' : ''} ago`, byDay[d], total, 2))
   out.push('', `    ${counted(requests, 'summary creation request')}`, ...fateLines)
   out.push('', head('Frontier', frontier, total), '  Recent turns, not yet eligible to trim. Okay if large.')
-  // What needs attention, last: the session's model with no price (cost.ts,
-  // add, gives no cost), then the caller's.
-  const all = [...(cost || estimated || modelOf(s.model, s.provider).price ? [] : [unpriced(s.model, s.provider, "Costs aren't shown", 'and shaver may trim inefficiently!')]), ...warnings]
+  // What needs attention, last: first the session's model if it has no price
+  // now, whatever its earlier requests had (cost.ts counts those it left out),
+  // then the caller's.
+  const all = [...(modelOf(s.model, s.provider).price ? [] : [noPrice(s.model, s.provider)]), ...warnings]
   if (all.length) out.push('', 'WARNINGS', '', ...all.flatMap((w) => wrapped(w, '  - ', '    ')))
   return out.join('\n')
 }
@@ -745,6 +746,9 @@ export function render(s: Stats, session: string, estimated = false, cost?: Cost
 // (models.ts, known) is also trimmed on DEFAULT's cache settings, Anthropic's:
 // its lookback, write and read prices and horizon, which time trims and cold
 // requests, may not fit it.
+const noPrice = (model: string, provider: string | undefined) =>
+  `NO PRICE FOR ${model}${provider ? ` (provider: ${provider})` : ''}: this conversation's costs and savings aren't being counted.${known(model) ? '' : " Shaver doesn't know this model either, so it may trim it inefficiently."}`
+
 export const unpriced = (model: string, provider: string | undefined, costs: string, trims: string) =>
   known(model)
     ? `No price known to shaver for: ${model}\n${costs}${provider ? ` (provider: ${provider})` : ''}.`

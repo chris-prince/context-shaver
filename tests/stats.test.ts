@@ -124,12 +124,15 @@ test('render prints the stats from the state alone', () => {
   assert.match(out, /\n  Conversation +[\d,]+ .*\n  Earlier turns.*\n    by type:\n      user .*\n      sysmsg-unrecognized +0 .*\n    by age:\n      today .*\n\n    0 summary creation requests\n\n  Frontier/)
   // m isn't in the table, so its trims are on default settings too; the
   // warning's second line is indented under its first's text.
-  assert.match(out, /\n  Frontier +0 +\( 0%\)\n  Recent turns, not yet eligible to trim\. Okay if large\.\n\nWARNINGS\n\n  - Model not known to shaver: m\n    Costs aren't shown, and shaver may trim inefficiently!$/)
-  // A priced model, or estimated stats, has no warning.
-  assert.doesNotMatch(render(s, 'session', true), /WARNINGS/)
-  assert.match(render(s, 'session', false, undefined, undefined, undefined, [], ['w']), /\n    Costs aren't shown, and shaver may trim inefficiently!\n  - w$/)
+  const flat = (t: string) => t.replace(/\n    /g, ' ')
+  assert.match(flat(out), /\n  Frontier +0 +\( 0%\)\n  Recent turns, not yet eligible to trim\. Okay if large\.\n\nWARNINGS\n\n  - NO PRICE FOR m: this conversation's costs and savings aren't being counted\. Shaver doesn't know this model either, so it may trim it inefficiently\.$/)
+  // Estimated stats warn too, and the model's warning comes before the
+  // caller's; a priced model has none.
+  assert.match(render(s, 'session', true), /WARNINGS\n\n  - NO PRICE FOR m:/)
+  assert.match(flat(render(s, 'session', false, undefined, undefined, undefined, [], ['w'])), /trim it inefficiently\.\n  - w$/)
+  assert.doesNotMatch(render({ ...s, model: 'claude-opus-4-7' }, 'session'), /WARNINGS/)
   // A model in the table with no price for its host only lacks costs.
-  assert.match(render({ ...s, model: 'deepseek/deepseek-v4.1-flash', provider: 'nowhere' }, 'session'), /\n\nWARNINGS\n\n  - No price known to shaver for: deepseek\/deepseek-v4\.1-flash\n    Costs aren't shown \(provider: nowhere\)\.$/)
+  assert.match(flat(render({ ...s, model: 'deepseek/deepseek-v4.1-flash', provider: 'nowhere' }, 'session')), /\n\nWARNINGS\n\n  - NO PRICE FOR deepseek\/deepseek-v4\.1-flash \(provider: nowhere\): this conversation's costs and savings aren't being counted\.$/)
   // No warning line is wider than the overhead line, but for a word too
   // long to break.
   const long = 'x'.repeat(70)

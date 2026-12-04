@@ -157,8 +157,9 @@ const sidesOf = (others: Other[]) => others.reduce((n, o) => n + (o.sides ?? 0),
 // Without a running proxy, no summary fork is in flight and none were missed.
 // `searchOff`: Claude Code's tool search is off on this request, so it sends
 // every tool in full and none can be deferred. `unread`: the warnings for
-// the policy and model files the proxy couldn't read (unread.ts).
-export type Live = { valid: number; inFlight?: boolean; missed?: number; ignoredMarks?: number; searchOff?: boolean; unread?: string[] }
+// the policy and model files the proxy couldn't read (unread.ts). `feed`:
+// the warning that models.remote.json keeps failing to download (feed.ts).
+export type Live = { valid: number; inFlight?: boolean; missed?: number; ignoredMarks?: number; searchOff?: boolean; unread?: string[]; feed?: string }
 
 // The user's ENABLE_TOOL_SEARCH as journaled (stats.ts, toolSearchEnv):
 // unset, or unknown where Claude Code wasn't started by the launcher.
@@ -188,10 +189,13 @@ export function infoText(key: string, version: string, policy: string, s: Stats,
   const errors = (o.failed ?? 0) + (o.rejected ?? 0)
   const empty = o['nothing-complete'] ?? 0
   const forks: Forks = { applied, pending, errors, empty, dropped: sums.requests - applied - pending - errors - empty, ...(sums.failed && { failed: sums.failed }) }
+  // After the model with no price (render): the remote file's failures, which
+  // may be why, then the requests left out.
   const warnings = [
+    ...(live.feed ? [live.feed] : []),
+    ...(omitted ? [`Costs omit ${counted(omitted, 'request')} whose model had no price when it was made.`] : []),
     ...(live.unread ?? []),
     ...(c ? unpricedOf(others) : []),
-    ...(omitted ? [`Costs omit ${counted(omitted, 'request')} whose model had no price when it was made.`] : []),
     ...(live.missed ? [`Since shaver started, the journal missed ${counted(live.missed, 'request')}; see proxy.log.`] : []),
     ...(live.ignoredMarks ? [`The server ignored the explicit breakpoints on ${counted(live.ignoredMarks, 'request')}, reading the cache only as far as without them; see scripts/audit.ts.`] : []),
     ...(live.searchOff ? [`Tool deferral disabled. Set ENABLE_TOOL_SEARCH=true and restart Claude to fix it. Your current value is: ${toolSearchValue(s.toolSearchEnv)}`] : []),

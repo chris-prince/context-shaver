@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { spent } from '../src/cost.ts'
-import { differences, FEED_URL, feed, mapFeed } from '../src/feed.ts'
+import { differences, FEED_URL, feed, feedWarning, mapFeed } from '../src/feed.ts'
 import { fileOf, load, loaded, modelFilesInUse, modelOf, recorded, resolveIn, ROOT, use } from '../src/models.ts'
 
 const M = 1e-6
@@ -39,7 +39,7 @@ test("a remote price that differs from stock's is named", () => {
   const stock = load(ROOT).filter((l) => l.layer === 'stock')
   const p = resolveIn(stock, 'gpt-6.2-sol').entry
   const remote = { openai: { families: { 'gpt-sol': { models: { 'gpt-6.2-sol': { input: p.input! * 2, output: p.output, read: p.read } } } } } }
-  assert.deepEqual(differences(remote, stock), [`gpt-6.2-sol: input $${p.input} → $${p.input! * 2}`])
+  assert.deepEqual(differences(remote, stock), [`models.remote.json prices gpt-6.2-sol differently from models.stock.json: input $${p.input} → $${p.input! * 2}.`])
 })
 
 // A scratch repo with stock's file, a data folder, and a fake fetch that
@@ -105,6 +105,65 @@ test('a failing feed is tried again after 1h, 2h, 4h …, never more than a day 
   assert.equal(s.asked.length, 8)
   assert.ok(!existsSync(fileOf(s.dir, 'remote')))
   assert.ok(s.logged.some((l) => l.includes('answered 404')))
+})
+
+test("each failure is a line in proxy.log and, from the second in a row or with no download yet, shaver info's warning; a download clears it", async () => {
+  const refused = () => {
+    throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+  }
+  const timedOut = () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  }
+  const before = modelFilesInUse()
+  const env = { use: process.env.NODE_USE_ENV_PROXY, https: process.env.HTTPS_PROXY }
+  try {
+    const s = scratch([refused, timedOut, () => new Response('', { status: 503 }), ok, refused])
+    const warning = (now: number) => feedWarning(s.dir, path.join(s.dir, 'data'), now)
+    // Through a proxy, the variable naming it, not its value.
+    process.env.NODE_USE_ENV_PROXY = '1'
+    process.env.HTTPS_PROXY = 'http://user:secret@proxy.test:3128'
+    s.f.check(0)
+    await s.f.running()
+    delete process.env.NODE_USE_ENV_PROXY
+    assert.equal(s.logged.at(-1), 'models.remote.json download failed. Error: ECONNREFUSED through HTTPS_PROXY. Next try in 1 hour.')
+    // None downloaded yet, so the first failure warns.
+    assert.equal(warning(30 * 60_000), 'models.remote.json download has failed past 1 try (30 minutes). Last error: ECONNREFUSED through HTTPS_PROXY.')
+    s.f.check(H)
+    await s.f.running()
+    assert.equal(s.logged.at(-1), 'models.remote.json download failed (try 2 in a row, 1 hour). Error: timed out after 30s. Next try in 2 hours.')
+    s.f.check(3 * H)
+    await s.f.running()
+    assert.equal(s.logged.at(-1), 'models.remote.json download failed (try 3 in a row, 3 hours). Error: answered 503. Next try in 4 hours.')
+    assert.equal(warning(50 * H), 'models.remote.json download has failed past 3 tries (2 days). Last error: answered 503.')
+    assert.ok(!s.logged.join('\n').includes('secret'))
+    // A download ends the run: no warning, and the next failure, with a
+    // download to fall back on, is the first in a row again and doesn't warn.
+    s.f.check(7 * H)
+    await s.f.running()
+    assert.equal(warning(7 * H), undefined)
+    assert.deepEqual(Object.keys(s.state()).sort(), ['etag', 'failures', 'next'])
+    s.f.check(31 * H)
+    await s.f.running()
+    assert.equal(s.logged.at(-1), 'models.remote.json download failed. Error: ECONNREFUSED. Next try in 1 hour.')
+    assert.equal(warning(31 * H), undefined)
+  } finally {
+    use(before)
+    for (const [k, v] of [['NODE_USE_ENV_PROXY', env.use], ['HTTPS_PROXY', env.https]] as const) if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+})
+
+// BACKCOMPAT(2026-12-03): tests fail()'s and feedWarning()'s shim (feed.ts). Remove with them.
+test('a run of failures from before failedSince was kept shows no span', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shaver-feed-'))
+  mkdirSync(path.join(dir, 'price-feed'))
+  writeFileSync(path.join(dir, 'price-feed', 'state.json'), JSON.stringify({ next: 0, failures: 2 }))
+  assert.equal(feedWarning(dir, dir), 'models.remote.json download has failed past 2 tries.')
+  const logged: string[] = []
+  const f = feed({ dir, data: dir, log: (l) => logged.push(l), random: () => 0.5, fetch: (async () => new Response('', { status: 502 })) as typeof fetch })
+  f.check(0)
+  await f.running()
+  assert.equal(logged.at(-1), 'models.remote.json download failed (try 3 in a row). Error: answered 502. Next try in 4 hours.')
 })
 
 test('each wait is moved by up to ±20%, so proxies that failed together spread out', async () => {

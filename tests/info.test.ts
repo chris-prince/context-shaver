@@ -56,7 +56,7 @@ test("shaver info's costs are the session's, with a note first saying what they 
   // misses and ignored breakpoints.
   const warned = infoText('k', 'v', 'p', s, false, cost(1), sums, 0, { valid: 0, missed: 2, ignoredMarks: 1 }, others)
   const one = (t: string) => t.slice(t.indexOf('WARNINGS')).replace(/\n    /g, ' ')
-  assert.match(one(warned), /^WARNINGS\n\n  - Model not known to shaver: m Costs omit 1 conv, which may have been trimmed inefficiently\.\n  - Since shaver started, the journal missed 2 requests; see proxy\.log\.\n  - The server ignored the explicit breakpoints on 1 request, .*; see scripts\/audit\.ts\.\n```$/)
+  assert.match(one(warned), /^WARNINGS\n\n  - NO PRICE FOR m: [^\n]*\n  - Model not known to shaver: m Costs omit 1 conv, which may have been trimmed inefficiently\.\n  - Since shaver started, the journal missed 2 requests; see proxy\.log\.\n  - The server ignored the explicit breakpoints on 1 request, .*; see scripts\/audit\.ts\.\n```$/)
   // Claude Code's tool search being off is warned of, last, with the user's
   // value as journaled: as set, unset, or unknown without the launcher.
   const off = (v?: string) => one(infoText('k', 'v', 'p', { ...s, ...(v !== undefined && { toolSearchEnv: v }) }, false, cost(1), sums, 0, { valid: 0, searchOff: true }, others))
@@ -65,7 +65,11 @@ test("shaver info's costs are the session's, with a note first saying what they 
   assert.match(off(), /Your current value is: unknown\n```$/)
   assert.doesNotMatch(warned, /ENABLE_TOOL_SEARCH/)
   // Without a cost, only the session's own missing price is warned of.
-  assert.match(one(infoText('k', 'v', 'p', s, false, undefined, sums, 0, { valid: 0 }, others)), /^WARNINGS\n\n  - Model not known to shaver: m Costs aren't shown, and shaver may trim inefficiently!\n```$/)
+  assert.match(one(infoText('k', 'v', 'p', s, false, undefined, sums, 0, { valid: 0 }, others)), /^WARNINGS\n\n  - NO PRICE FOR m: this conversation's costs and savings aren't being counted\. [^\n]*\n```$/)
+  // The model with no price comes first, then models.remote.json's failures,
+  // which may be why, then the requests left out, then the rest.
+  const order = one(infoText('k', 'v', 'p', s, false, { ...cost(1), priced: 2, unpriced: 3 }, sums, 0, { valid: 0, missed: 2, feed: 'FEED' }, others))
+  assert.match(order, /^WARNINGS\n\n  - NO PRICE FOR m: [^\n]*\n  - FEED\n  - Costs omit 3 requests whose model had no price when it was made\.\n  - Model not known to shaver: m Costs omit 1 conv[^\n]*\n  - Since shaver started/)
   // The breakdown and speedup are the session's too: the summaries' spend
   // charged to their saving.
   assert.match(out, /\$31\.00 \(50%\) conv:tools/)
