@@ -172,6 +172,16 @@
     // Codex sets a larger window, autocompact.ts reads it.
     "compaction": { "at": 244800, "kept": "prompts", "summary": 3500, "summarized": 800, "cold": true, "ms": 50000 },
     "families": {
+      "gpt": {
+        "models": {
+          // OpenAI's pricing page's Standard tier (2026-12-03), long context
+          // included; writes at 1.25x input, as gpt-5.6-terra's. Here so a
+          // proxy without the price feed still prices them. Lookback, TTL and
+          // compaction are OpenAI's above, not probed.
+          "gpt-5.4": { "input": 2.5, "output": 15, "read": 0.25, "write": 3.125, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" },
+          "gpt-5.5": { "input": 5, "output": 30, "read": 0.5, "write": 6.25, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" }
+        }
+      },
       "gpt-luna": {
         // Luna's lookback counts input items, as sol's does (probed on
         // 2026-11-19): read with 79 items after the cached prefix, nothing
