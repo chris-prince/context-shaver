@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createServer, type Server } from 'node:http'
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -20,8 +20,9 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 // arc, then a record from that arc on. It keeps the forks' messages. Turns
 // are named by internal ID: every request and fork moves the counter on, so
 // the five prompts are turns 1, 2, 5, 7 and 9.
-async function upstream(): Promise<{ url: string; close(): void; asked: any[][] }> {
+async function upstream(): Promise<{ url: string; close(): void; asked: any[][]; heard: { fork: boolean; headers: IncomingHttpHeaders }[] }> {
   const asked: any[][] = []
+  const heard: { fork: boolean; headers: IncomingHttpHeaders }[] = []
   const forks = [
     () => ({ status: 500, body: { type: 'error', error: { type: 'api_error', message: 'boom' } } }),
     () => ({ status: 200, text: '## [1] Read the files.\n- read them', stop: 'max_tokens' }),
@@ -36,6 +37,7 @@ async function upstream(): Promise<{ url: string; close(): void; asked: any[][] 
       const body = JSON.parse(raw)
       const isFork = JSON.stringify(body.messages.at(-1)).includes('I need a record of our work')
       if (isFork) asked.push(body.messages)
+      heard.push({ fork: isFork, headers: req.headers })
       const calls = !isFork && body.messages.at(-1).content[0].text?.startsWith('Read more.')
       const fork = isFork ? forks[n++]() : { status: 200, text: 'Done.', stop: calls ? 'tool_use' : 'end_turn' }
       const content = calls ? [{ type: 'tool_use', id: 't1', name: 'Read', input: {} }] : [{ type: 'text', text: 'text' in fork ? fork.text : '' }]
@@ -45,7 +47,7 @@ async function upstream(): Promise<{ url: string; close(): void; asked: any[][] 
   })
   await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
   const { port } = server.address() as { port: number }
-  return { url: `http://127.0.0.1:${port}`, close: () => server.close(), asked }
+  return { url: `http://127.0.0.1:${port}`, close: () => server.close(), asked, heard }
 }
 
 
@@ -78,7 +80,7 @@ test('each summary fork logs how it went, and each request why it sent none', as
   const policy = path.join(dir, 'policy.json')
   writeFileSync(policy, JSON.stringify(POLICY))
   // Port 0: the proxy takes a free port as it binds, and names it.
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up.url, '--dir', dir, '--no-price-feed', '--policy', policy, '--log-step-events'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX: 'x-t' } })
   let err = ''
   try {
     const url = await new Promise<string>((ok, fail) => {
@@ -153,6 +155,13 @@ test('each summary fork logs how it went, and each request why it sent none', as
     assert.equal(forks.filter((l) => l.cutArcs).length, 1)
     // Each fork has an internal ID of its own, after its request's.
     assert.deepEqual(all.filter((l) => l.event === 'fork').map((l) => l.id), [4, 6, 8, 10])
+    // Gateway headers (gateway.ts): each fork names itself by that ID, and
+    // every report names a send that went before it, a fork's among them.
+    const carriers = up.heard.map((h) => h.headers['x-t-carrier-request-id'])
+    assert.deepEqual(up.heard.filter((h) => h.fork).map((h) => h.headers['x-t-carrier-request-id']), [4, 6, 8, 10].map((id) => `${key}.r${id}`))
+    const named = up.heard.map((h) => h.headers['x-t-request-id'])
+    named.forEach((r, i) => r && assert.ok(carriers.slice(0, i).includes(r), `report ${r} names no earlier send`))
+    assert.ok(named.includes(`${key}.r6`), "a fork's report names the fork")
     // Why each request sent none, or that it sent one.
     const reqs = all.filter((l) => l.event === 'request')
     const checks = reqs.map((l) => l.summaryCheck?.skip ?? l.summaryCheck)

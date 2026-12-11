@@ -40,7 +40,7 @@ import { bornFrom, bornOf, compactedSince, counted, describe, estimate, isCompac
 import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, recordBare, recordFork, recordResent, sideKey, written, type BareLine, type ForkKind, type ForkLine, type Why } from './journal.ts'
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
-import { headerPrefix, policyHash, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
+import { headerPrefix, policyHash, reqId, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
 import { forcedTrimOf, layeredPolicy, loadPolicy, parsePolicy, policyFileOf, POLICY_LAYERS, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { unreadWarning } from './unread.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
@@ -287,7 +287,7 @@ const latestOf = (key: string) => currentOf(key).stats
 // Why an answered request sent no summary fork: summaryForkOf's reasons, with
 // the threshold the turns fell short of, or the proxy's own.
 type Skip = (ForkSkip & { threshold?: number }) | { skip: 'side-request' | 'no-breakpoint' | 'in-flight' | 'turn-continues' | 'draining' }
-type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; entries: Record<string, number>; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals }
+type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; entries: Record<string, number>; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string }
 
 // The cache read the proxy predicts for a request, in message characters out
 // of `total`; and, where it carries an explicit breakpoint that reads further
@@ -557,7 +557,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
         return 'skip' in f && f.tokens !== undefined ? { ...f, threshold: after } : f
       }
     : undefined
-  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals,...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
+  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
   if (a['log-step-events']) {
     p.logDir = path.join(logRoot, key)
     if (forced) writeLine(p.logDir, { event: 'autocompact-trim', time, at, beforeTokens: forced.before, afterTokens: forced.after, requests: clock.requests, turns: clock.turns })
@@ -1032,15 +1032,20 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // it came after a refusal.
   const session = served && key ? sessionIn(key) : undefined
   const model = c?.body.model ?? 'unknown'
+  // `sent` is the carrier-request-id (gateway.ts) of the send `state`
+  // describes: its prepared request's, a send of it as it came too; none for
+  // a request never prepared.
   let state: string | undefined
-  const next = (now: string) => () => {
-    if (state) unreported?.refused(session, model, state)
+  let sent: string | undefined
+  const next = (now: string, req: string | undefined) => () => {
+    if (state) unreported?.refused(session, model, state, sent)
     state = now
-    return unreported?.report(session) ?? {}
+    sent = req
+    return { ...unreported?.report(session), ...unreported?.carrier(req) }
   }
   const send = (body: Buffer | undefined, q?: Prepared, asCame = false) => {
     const init = { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body, signal: abort.signal }
-    const each = next(asCame || q?.freeze.mode === 'frozen' ? 'frozen' : policyId)
+    const each = next(asCame || q?.freeze.mode === 'frozen' ? 'frozen' : policyId, (asCame ? resent : q)?.req)
     return sender === fetchBound ? fetchBound(upstream + url, init, !!q?.refusals.dropUnbound, each) : sender === fetchMarked ? fetchMarked(upstream + url, init, each) : fetch(upstream + url, { ...init, headers: { ...init.headers, ...each() } })
   }
   if (p?.freeze.mode === 'retry') console.error(`${new Date().toISOString()} shaver: shave tried again for ${p.key}, frozen since ${load(p.key)?.frozen?.since}: it saves ${p.freeze.gap} tokens a request`)
@@ -1139,7 +1144,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const text = Buffer.from(await up.arrayBuffer())
     console.error(`${new Date().toISOString()} shaver: upstream answered ${up.status} to ${req.method} ${upstream}${url.split('?')[0]}: ${errorShape(text.toString('utf8'))}`)
     failed(up.status, text.toString('utf8'))
-    if (state) unreported?.refused(session, model, state)
+    if (state) unreported?.refused(session, model, state, sent)
     res.writeHead(up.status, out)
     return void res.end(text)
   }
@@ -1182,7 +1187,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const log = !a['log-step-events'] ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
         answeredBare(bareKey(), b, log)
       }
-      if (state) unreported?.accrue(session, model, state, was, currentOf(counted).cost)
+      if (state) unreported?.accrue(session, model, state, was, currentOf(counted).cost, sent)
     })
   }
   // A response ending the turn gets the answers to the commands sent during
@@ -1468,15 +1473,17 @@ const staged = (err: unknown, stage: string, body?: string): Staged => Object.as
 // used, with the usage its protocol reads in it, or marked cut off or no usage.
 // Gives the answer and that usage; throws for any other status. With
 // logging, each fork is logged as a `fork` line, whatever it answers.
-async function forked(p: Pick<Prepared, 'key' | 'proto' | 'model' | 'provider'>, kind: ForkKind, body: Canonical, target: string, headers: Record<string, string>): Promise<{ text: string; usage?: Usage }> {
+async function forked(p: Pick<Prepared, 'key' | 'proto' | 'model' | 'provider'>, kind: ForkKind, body: Canonical, target: string, headers: Record<string, string>): Promise<{ text: string; usage?: Usage; req: string }> {
   const time = new Date().toISOString()
-  // A fork is a request of the conversation's too: it has an internal ID.
+  // A fork is a request of the conversation's too: it has an internal ID, and
+  // so a carrier-request-id (gateway.ts) its cost is reported against.
   const { id } = idsOf(p.key, [])
+  const req = reqId(p.key, id)
   const log = (fields: Record<string, unknown>) =>
     a['log-step-events'] && writeLine(path.join(logRoot, p.key), { event: 'fork', kind, id, time, model: p.model, provider: p.provider, protocol: p.proto.name, params: paramsOf(body), ...fields })
   let r: Response
   try {
-    r = await (p.proto.name === 'messages' ? fetchBound : fetch)(target, { method: 'POST', headers: { ...headers, accept: body.stream ? 'text/event-stream' : 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(300_000) })
+    r = await (p.proto.name === 'messages' ? fetchBound : fetch)(target, { method: 'POST', headers: { ...headers, ...unreported?.carrier(req), accept: body.stream ? 'text/event-stream' : 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(300_000) })
   } catch (err) {
     log({ error: String(err).slice(0, 2000) })
     throw staged(err, 'fetch')
@@ -1501,7 +1508,7 @@ async function forked(p: Pick<Prepared, 'key' | 'proto' | 'model' | 'provider'>,
     journaling(`a ${kind} fork`, () => recordFork(journalOf(p.key), line))
     log({ status: r.status, ...(usage ? usageFields(usage) : { why }) })
   }
-  return { text, usage }
+  return { text, usage, req }
 }
 
 // A summary fork's error for proxy.log, with nothing of the conversation: an
@@ -1567,14 +1574,14 @@ async function summarize(p: Prepared, f: SummaryFork, target: string, headers: R
   let answer: string | undefined
   let stop: string | undefined
   try {
-    const { text, usage } = await forked(p, 'summary', body, target, headers)
+    const { text, usage, req } = await forked(p, 'summary', body, target, headers)
     answer = text
     stage = 'write'
     if (usage) {
       const s = loadSummaries(key)
       const v = spent(p.model, p.provider, usage)
       writeFileSync(summariesOf(key), JSON.stringify({ ...s, spent: s.spent + v }))
-      unreported?.accrueFork(sessionIn(p.key), p.model, v)
+      unreported?.accrueFork(sessionIn(p.key), p.model, v, req)
     }
     stage = 'parse'
     const out = p.proto.summaryForkAnswer(text)

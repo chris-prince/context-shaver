@@ -60,6 +60,20 @@ test("a summary fork is cost and negative saving under the policy; an unpriced a
   assert.deepEqual(u.report('s'), {})
 })
 
+test("a report names the send it's of, by its request ID; a send names itself", () => {
+  const u = new Unreported(H, 'v1', 'hash1')
+  u.accrue('s', 'opus', 'hash1', cost(0, 0), cost(0.1, 0.1), 'k.r3')
+  u.refused('s', 'opus', 'hash1', 'k.r4')
+  u.accrueFork('s', 'opus', 0.05, 'k.r5')
+  u.accrue('s', 'opus', 'frozen', cost(0, 0), cost(0.1, 0.1))
+  assert.equal(u.report('s')[`${H}-request-id`], 'k.r3')
+  assert.equal(u.report('s')[`${H}-request-id`], 'k.r4')
+  assert.equal(u.report('s')[`${H}-request-id`], 'k.r5')
+  assert.ok(!(`${H}-request-id` in u.report('s')), 'a send with no ID: none')
+  assert.deepEqual(u.carrier('k.r6'), { [`${H}-carrier-request-id`]: 'k.r6' })
+  assert.deepEqual(u.carrier(undefined), {})
+})
+
 test("a conversation's session is the session ID its key starts with, or the key", () => {
   const id = '00000000-0000-4000-8000-000000000001'
   assert.equal(sessionIn(`claude-${id}-main-12601842`), `claude-${id}`)

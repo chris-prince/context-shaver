@@ -83,6 +83,8 @@ const body = (last: string, session: string | undefined, model = 'claude-opus-5-
 // The request the upstream got whose last prompt was `last`, by attempt.
 const sentWith = (got: Got[], last: string) => got.filter((g) => JSON.parse(g.body).messages.at(-1).content.at(-1).text === last)
 const costOf = (g: Got) => g.headers[`${H}-list-cost-usd`]
+const carrier = (g: Got) => g.headers[`${H}-carrier-request-id`]
+const named = (g: Got) => g.headers[`${H}-request-id`]
 const listPrice = (model: string) => spent(model, undefined, USAGE).toFixed(8)
 
 type Send = (last: string, h: Record<string, string>, model?: string, start?: string) => Promise<Response>
@@ -113,7 +115,9 @@ test("a session's next send carries each response's report, once, naming its mod
   await withProxy('', H, async (send, got, policy) => {
     await send('first', SESSION)
     const [first] = sentWith(got, 'first')
-    assert.ok(!Object.keys(first.headers).some((k) => k.startsWith(H)), 'nothing to report before an answer')
+    assert.ok(!Object.keys(first.headers).some((k) => k.startsWith(H) && k !== `${H}-carrier-request-id`), 'nothing to report before an answer')
+    // Each send names itself; a report names the send it's of.
+    assert.match(String(carrier(first)),/^claude-00000000-0000-4000-8000-000000000001-main-[0-9a-f]{8}\.r\d+$/)
 
     // Another conversation in the session (its own first message) carries the
     // first's report: its version and policy, and its cost at the list price
@@ -125,6 +129,8 @@ test("a session's next send carries each response's report, once, naming its mod
     assert.equal(second.headers[`${H}-model`], 'claude-opus-5-5')
     assert.equal(costOf(second), listPrice('claude-opus-5-5'))
     assert.match(String(second.headers[`${H}-list-savings-estimated-usd`]), /^-?\d+\.\d{8}$/)
+    assert.equal(named(second), carrier(first))
+    assert.ok(carrier(second) && carrier(second) !== carrier(first), 'another conversation, another ID')
 
     // Another session doesn't carry it. Another model's request does, naming
     // the model the report is of, and its own report goes on the next send,
@@ -139,6 +145,7 @@ test("a session's next send carries each response's report, once, naming its mod
     const [opus] = sentWith(got, 'opus again')
     assert.equal(opus.headers[`${H}-model`], 'claude-sonnet-5-5')
     assert.equal(costOf(opus), listPrice('claude-sonnet-5-5'))
+    assert.equal(named(opus), carrier(sonnet))
 
     // A refused request's first try carries the answer before it; its second,
     // the refusal's report, which has no amounts.
@@ -148,6 +155,11 @@ test("a session's next send carries each response's report, once, naming its mod
     assert.equal(costOf(tries[0]), listPrice('claude-opus-5-5'))
     assert.equal(tries[1].headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
     assert.equal(costOf(tries[1]), undefined)
+    // Both tries, the second sent as it came, are one prepared request: one
+    // ID, which the refusal's report names.
+    assert.equal(named(tries[0]), carrier(opus))
+    assert.equal(carrier(tries[1]), carrier(tries[0]))
+    assert.equal(named(tries[1]), carrier(tries[0]))
   })
 })
 

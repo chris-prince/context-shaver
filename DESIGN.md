@@ -1502,9 +1502,9 @@ request has gone, so each response's report waits for its session's next
 upstream send, from whichever of the session's conversations (its main one,
 subagents and side requests: the session ID their keys start with), and
 each send carries the oldest waiting. Every
-header in a row describes the same response, so a gateway that drops rows by
-their policy drops only those responses' amounts, never another's. A
-report:
+header in a row but `carrier-request-id` describes the same response, so a
+gateway that drops rows by their policy drops only those responses' amounts,
+never another's. A report:
 
 - `version-hash`: the proxy's code, as the startup line gives it (8 characters
   of the commit, `+uncommitted` when `src/` was changed).
@@ -1525,6 +1525,16 @@ report:
   estimated cost without the proxy. As an estimate of what a request never
   sent would have cost, it carries all of the model's error; the measured
   check is a passthrough session's cost.
+- `request-id`: the `carrier-request-id` of the send the response answered,
+  so a gateway joins a report to the row it describes.
+
+Apart from the report, each send the proxy prepared, and each fork it sends,
+carries `carrier-request-id`: an ID of that send, the same for each try of
+one prepared request (a sender's resend after a refusal, or the request sent
+as it came), and new for a request prepared again (as the last shape that
+worked). It's the conversation's key and the internal ID its step events log
+(`<key>.r<id>`), and is for matching only: a gateway shouldn't read anything
+out of it, as its form may change.
 
 Every upstream send carries one report, resends after a refusal too, the
 proxy's own and a sender's (`fetchBound`, `fetchMarked`), and every response
@@ -1534,8 +1544,8 @@ policy's state. So a gateway counts responses by state from the rows that
 carry a report. Summed over rows, the amounts are each session's, but for its
 last answers, which no request carries: a small part of a long session's
 cost, but most of a short one's. Requests with no session (no messages),
-`shaver` commands' forks and summary forks carry no report, and only forks
-get one. Passthrough, which prices nothing, sends its version and
+`shaver` commands' forks and summary forks carry no report, and only summary
+forks get one. Passthrough, which prices nothing, sends its version and
 `passthrough` on each request.
 
 What's not yet reported is kept in memory, and across restarts in
