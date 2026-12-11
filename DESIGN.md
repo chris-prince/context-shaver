@@ -169,7 +169,9 @@ for the Node it runs. A `NODE_USE_ENV_PROXY` already set is left as it is, so
 out on its own. The proxy's calls out then go through that proxy, as the
 client's own would without context-shaver: the price feed's, and the API's
 when the upstream is reached that way; an upstream on loopback, as a local
-gateway, is reached directly.
+gateway, is reached directly. An upstream to reach directly otherwise, as a
+gateway on the internal network, goes in `NO_PROXY` by name or exact IP:
+Node ignores CIDR ranges there (`10.0.0.0/8`), which curl and Codex match.
 
 Where `node` and `npm` are a version manager's shims (nodenv, asdf, mise),
 they pick the version by the directory they run in, and a `.node-version` there

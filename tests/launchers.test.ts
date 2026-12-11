@@ -1,6 +1,7 @@
 // The launchers in bin/, each run from a checkout of its own in a temporary
 // folder, with a fake harness that prints how it was run, so nothing here runs
-// a real harness, starts a proxy or installs anything.
+// a real harness or installs anything; one test starts a proxy, from a copy of
+// the checkout on a spare port.
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -489,6 +490,54 @@ test('node-wrapper: NODE_USE_ENV_PROXY=1 already set still gets loopback left ou
 
 test('node-wrapper: NODE_USE_ENV_PROXY=0 keeps Node off the proxy, and NO_PROXY as it was', async () => {
   assert.deepEqual(await viaProxy({ NODE_USE_ENV_PROXY: '0' }), { outside: 'error', loopback: 'direct', NO_PROXY: null, no_proxy: null })
+})
+
+// The proxy that the real run-proxy starts, from a copy of this checkout on a
+// spare port, in passthrough mode, with HTTP_PROXY naming a fake proxy that
+// records the hosts it's asked for. An upstream on loopback is reached
+// directly; one on another host through the fake proxy, which needs the
+// proxy's Node to have node-wrapper's settings, not only node-wrapper's tests.
+test('run-proxy: the proxy it starts forwards to an upstream on loopback directly, and to another through HTTP_PROXY', async () => {
+  const listen = (handler: http.RequestListener) => new Promise<http.Server>((resolve) => {
+    const s = http.createServer(handler)
+    s.listen(0, '127.0.0.1', () => resolve(s))
+  })
+  const port = (s: http.Server) => (s.address() as { port: number }).port
+  const asked: string[] = []
+  const proxy = await listen((_, res) => res.end('proxy'))
+  proxy.on('connect', (req, socket) => {
+    asked.push(req.url!)
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    proxy.emit('connection', socket)
+  })
+  const upstream = await listen((_, res) => res.end('upstream'))
+  const spare = await listen(() => {})
+  const shaverPort = String(port(spare))
+  await new Promise((r) => spare.close(r))
+
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'launchers-')))
+  roots.push(root)
+  fs.mkdirSync(path.join(root, 'bin'))
+  for (const s of ['run-proxy', 'node-wrapper', 'watch-proxy']) fs.copyFileSync(path.join(REPO, 'bin', s), path.join(root, 'bin', s))
+  fs.cpSync(path.join(REPO, 'src'), path.join(root, 'src'), { recursive: true })
+  for (const f of ['policy.stock.json', 'models.stock.json']) fs.copyFileSync(path.join(REPO, f), path.join(root, f))
+  const env = { PATH: process.env.PATH!, HOME: root, SHAVER_PORT: shaverPort, SHAVER_MODE: 'passthrough', HTTP_PROXY: `http://127.0.0.1:${port(proxy)}` }
+  const runProxy = (...args: string[]) => spawnSync(path.join(root, 'bin/run-proxy'), args, { cwd: root, env, encoding: 'utf8' })
+  try {
+    const started = runProxy()
+    assert.equal(started.status, 0, started.stderr)
+    const via = (base: string) => fetch(`http://127.0.0.1:${shaverPort}/via/${encodeURIComponent(base)}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000),
+    }).then((r) => r.text())
+    assert.equal(await via(`http://127.0.0.1:${port(upstream)}`), 'upstream')
+    assert.ok(!asked.some((h) => h.startsWith('127.0.0.1')), `loopback went through the proxy: ${asked}`)
+    assert.equal(await via('http://context-shaver-test.invalid'), 'proxy')
+    assert.ok(asked.includes('context-shaver-test.invalid:80'), `asked for: ${asked}`)
+  } finally {
+    runProxy('--stop')
+    proxy.close()
+    upstream.close()
+  }
 })
 
 // A command that never reaches the model (a wrapper's `plugin list --json`, or
