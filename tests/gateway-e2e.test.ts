@@ -3,7 +3,8 @@
 // and what it cost and saved) goes on its session's next send, from
 // whichever conversation, once; a request sent again after a refusal carries
 // the refusal's, with no amounts; another session carries none of it;
-// passthrough gets the hashes but no cost; and unasked, nothing is sent.
+// passthrough reports the same way, with no amounts; and unasked, nothing is
+// sent.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -36,7 +37,13 @@ async function upstream() {
         res.writeHead(400, { 'content-type': 'application/json' })
         return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'refused for the test' } }))
       }
-      const model = JSON.parse(body).model
+      let model: string
+      try {
+        model = JSON.parse(body).model
+      } catch {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        return res.end('{}')
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       const event = (type: string, data: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`)
       event('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model, content: [], usage: USAGE } })
@@ -88,7 +95,7 @@ const named = (g: Got) => g.headers[`${H}-request-id`]
 const listPrice = (model: string) => spent(model, undefined, USAGE).toFixed(8)
 
 type Send = (last: string, h: Record<string, string>, model?: string, start?: string) => Promise<Response>
-async function withProxy(mode: string, prefix: string | undefined, run: (send: Send, got: Got[], policy: string) => Promise<void>) {
+async function withProxy(mode: string, prefix: string | undefined, run: (send: Send, got: Got[], policy: string, url: string) => Promise<void>) {
   const up = await upstream()
   const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
   const policy = path.join(dir, 'policy.json')
@@ -101,7 +108,7 @@ async function withProxy(mode: string, prefix: string | undefined, run: (send: S
       await r.text()
       return r
     }
-    await run(send, up.got, policy)
+    await run(send, up.got, policy, url)
   } finally {
     p.child.kill()
     up.close()
@@ -163,14 +170,31 @@ test("a session's next send carries each response's report, once, naming its mod
   })
 })
 
-test('passthrough sends the hashes but no cost', async () => {
+test("passthrough reports as shaving does, a response late, with no amounts; its body goes as it came", async () => {
   await withProxy('passthrough', H, async (send, got) => {
     await send('one', SESSION)
     await send('two', SESSION)
-    for (const g of got) {
-      assert.equal(g.headers[`${H}-policy-hash`], 'passthrough')
-      assert.equal(costOf(g), undefined)
-    }
+    const [one] = sentWith(got, 'one')
+    const [two] = sentWith(got, 'two')
+    assert.ok(!Object.keys(one.headers).some((k) => k.startsWith(H) && k !== `${H}-carrier-request-id`), 'nothing to report before an answer')
+    assert.match(String(carrier(one)), /\.r\d+$/)
+    assert.equal(two.headers[`${H}-policy-hash`], 'passthrough')
+    assert.equal(two.headers[`${H}-model`], 'claude-opus-5-5')
+    assert.equal(named(two), carrier(one))
+    assert.ok(carrier(two) && carrier(two) !== carrier(one))
+    assert.equal(costOf(two), undefined)
+    assert.equal(two.headers[`${H}-list-savings-estimated-usd`], undefined)
+    assert.equal(two.body, body('two', SESSION['x-claude-code-session-id']))
+  })
+})
+
+test('passthrough sends a request it cannot read as it came, without headers of its own', async () => {
+  await withProxy('passthrough', H, async (_send, got, _policy, url) => {
+    const r = await fetch(`${url}/v1/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' })
+    await r.arrayBuffer()
+    assert.equal(got.length, 1)
+    assert.equal(got[0].body, '{not json')
+    assert.ok(!Object.keys(got[0].headers).some((k) => k.startsWith(H)), Object.keys(got[0].headers).join())
   })
 })
 

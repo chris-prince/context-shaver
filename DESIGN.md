@@ -196,11 +196,15 @@ request on byte for byte as it came, compressed or not, and passes its answer
 back as it came, to measure the unshaved path, such as a benchmark's baseline,
 with exact counts. Nothing is trimmed, marked with a breakpoint, resent, forked,
 frozen or warned of, and `shaver` commands go to the API unanswered. The policy
-file is neither read nor written, nor is `state/`. With `--log-step-events`,
-each request the API answers or refuses is logged as a `passthrough` line:
-its messages whole, with its usage, or the API's error. Any other value of
-`SHAVER_MODE` stops the proxy at start. `bin/run-proxy --restart` doesn't keep
-the mode: the proxy it starts shaves unless `SHAVER_MODE` is set where it runs.
+file is neither read nor written, nor is `state/`, unless gateway headers are
+asked for: then each request is read before it's sent, for its session and
+model, and the report queue and each conversation's request IDs are kept in
+`state/` as when shaving. With `--log-step-events`, each request the API
+answers or refuses is logged as a `passthrough` line: its messages whole,
+with its usage, or the API's error, and its internal `id` when it has one.
+Any other value of `SHAVER_MODE` stops the proxy at start. `bin/run-proxy
+--restart` doesn't keep the mode: the proxy it starts shaves unless
+`SHAVER_MODE` is set where it runs.
 
 ### When the model is already proxied
 
@@ -1545,8 +1549,8 @@ carry a report. Summed over rows, the amounts are each session's, but for its
 last answers, which no request carries: a small part of a long session's
 cost, but most of a short one's. Requests with no session (no messages),
 `shaver` commands' forks and summary forks carry no report, and only summary
-forks get one. Passthrough, which prices nothing, sends its version and
-`passthrough` on each request.
+forks get one. Passthrough reports the same way, in state `passthrough` and
+with no amounts, as it prices nothing.
 
 What's not yet reported is kept in memory, and across restarts in
 `state/unreported.json`: written at exit, which run-proxy's stop and drain

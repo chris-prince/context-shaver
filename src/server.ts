@@ -40,7 +40,7 @@ import { bornFrom, bornOf, compactedSince, counted, describe, estimate, isCompac
 import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, recordBare, recordFork, recordResent, sideKey, written, type BareLine, type ForkKind, type ForkLine, type Why } from './journal.ts'
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
-import { headerPrefix, policyHash, reqId, sessionIn, tags, Unreported, validPrefix } from './gateway.ts'
+import { headerPrefix, policyHash, reqId, sessionIn, Unreported, validPrefix } from './gateway.ts'
 import { forcedTrimOf, layeredPolicy, loadPolicy, parsePolicy, policyFileOf, POLICY_LAYERS, settleLocalPolicy, shownPolicy, skillRulesNow, textRules, toolRulesOf, type Policy } from './policy.ts'
 import { unreadWarning } from './unread.ts'
 import { ccVersion, folded, kept, type Keep, type MtimeOf } from './compact-keep.ts'
@@ -135,15 +135,15 @@ const version = (() => {
 // What a gateway is told of the proxy (gateway.ts), if the headers are asked
 // for: each response's report, on the session's next upstream send,
 // kept across restarts in state/unreported.json. A stop by signal exits as a
-// stop by run-proxy does, so it's saved then too. Passthrough, which prices
-// nothing and keeps no state, sends its version and policy on each request.
+// stop by run-proxy does, so it's saved then too. Passthrough reports the
+// same way, with no amounts, as it prices nothing.
 if (headerPrefix && !validPrefix(headerPrefix)) {
   console.error(`shaver: SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX is "${headerPrefix}", which can't start a header name; use letters, digits and hyphens`)
   process.exit(1)
 }
 // The policy's hash, as the gateway header and `shaver info` give it.
 const policyId = passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none'
-const unreported = headerPrefix && !passthrough ? new Unreported(headerPrefix, version, policyId) : undefined
+const unreported = headerPrefix ? new Unreported(headerPrefix, version, policyId) : undefined
 if (unreported) {
   const file = path.join(stateDir, 'unreported.json')
   unreported.load(file)
@@ -1252,13 +1252,21 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
   const usage = proto.usageReader()
   res.on('close', () => res.writableFinished || usage.done || abort.abort())
   const time = new Date().toISOString()
-  const up = await fetch(upstream + url, { method: req.method, headers: { ...forwarded(req.headers, false), ...(headerPrefix && tags(headerPrefix, version, policyId)) }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
-  // Logged once: when the answer is complete, cut off or refused.
   const served = req.method === 'POST' && (compacts(url) || proto.serves(url.split('?')[0])) && read.length > 0
-  let logged = false
-  const log = (fields: () => Record<string, unknown>) => {
-    if (logged || !served || !a['log-step-events']) return
-    logged = true
+  // With gateway headers, a request is read before it's sent, for its
+  // session's oldest report and its own ID (gateway.ts), as a shaved one is.
+  // Its body goes as it came either way.
+  const ours = unreported && served ? reportOf(h, proto, read, req.headers) : undefined
+  const up = await fetch(upstream + url, { method: req.method, headers: { ...forwarded(req.headers, false), ...unreported?.report(ours?.session), ...unreported?.carrier(ours?.req) }, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : received, signal: abort.signal })
+  // Reported and logged once: when the answer is complete, cut off or
+  // refused. Its report has no amounts, answered or not, as passthrough
+  // prices nothing.
+  let done = false
+  const finish = (fields: () => Record<string, unknown>) => {
+    if (done) return
+    done = true
+    if (ours) unreported?.refused(ours.session, ours.model, policyId, ours.req)
+    if (!served || !a['log-step-events']) return
     try {
       const more = fields()
       const wire = JSON.parse(read.toString('utf8'))
@@ -1266,7 +1274,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
       if (!Array.isArray(body.messages) || !body.messages.length) return
       const dir = path.join(logRoot, conversationId(h, proto.name, body, req.headers))
       const headers = h && loggedHeaders(h, req.headers)
-      writeWhole({ dir, event: 'passthrough', side: body, named: h?.conventions.kinds, protocol: proto.name, params: paramsOf(wire), headers, more: { version, ...more } }, { time, model: body.model ?? 'unknown', provider: body.provider }, undefined)
+      writeWhole({ dir, event: 'passthrough', side: body, named: h?.conventions.kinds, protocol: proto.name, params: paramsOf(wire), headers, more: { version, ...(ours && { id: ours.id }), ...more } }, { time, model: body.model ?? 'unknown', provider: body.provider }, undefined)
     } catch (err) {
       console.error('shaver: passthrough request not logged:', err)
     }
@@ -1275,7 +1283,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
   if (up.status >= 400) {
     const text = Buffer.from(await up.arrayBuffer())
     console.error(`${new Date().toISOString()} shaver: upstream answered ${up.status} to ${req.method} ${upstream}${url.split('?')[0]}: ${errorShape(text.toString('utf8'))}`)
-    log(() => ({ status: up.status, error: text.toString('utf8').slice(0, 2000) }))
+    finish(() => ({ status: up.status, error: text.toString('utf8').slice(0, 2000) }))
     res.writeHead(up.status, out)
     return void res.end(text)
   }
@@ -1284,19 +1292,36 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
     const { usage: u, failure } = usage.end()
     return { status: up.status, ...usageFields(u), ...(failure && { failure }), ...(cut && { cut: true }) }
   }
+  // The report is queued once the answer is complete, before the client sees
+  // its end, as Codex sends the next request then.
   try {
     if (up.body)
       for await (const chunk of up.body) {
         usage.push(chunk)
-        if (usage.done) log(counts(false))
+        if (usage.done) finish(counts(false))
         if (!res.destroyed) res.write(chunk)
       }
   } catch (err) {
-    log(counts(true))
+    finish(counts(true))
     throw err
   }
-  log(counts(false))
+  finish(counts(false))
   res.end()
+}
+
+// A passthrough request's session, model, internal ID and carrier-request-id
+// (gateway.ts); none for one with no messages, or one that can't be read,
+// which is sent without them.
+function reportOf(h: Harness | undefined, proto: Protocol, read: Buffer, headers: IncomingMessage['headers']): { session: string; model: string; id: number; req: string } | undefined {
+  try {
+    const { body } = proto.canonical(JSON.parse(read.toString('utf8')))
+    if (!Array.isArray(body.messages) || !body.messages.length) return
+    const key = conversationId(h, proto.name, body, headers)
+    const { id } = idsOf(key, [])
+    return { session: sessionIn(key), model: body.model ?? 'unknown', id, req: reqId(key, id) }
+  } catch (err) {
+    console.error('shaver: passthrough request sent without its report:', err)
+  }
 }
 
 // What answers a command, for the request `body` of conversation `key`, the

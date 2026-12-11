@@ -41,8 +41,8 @@
 // rows give what the
 // proxy counted for it, but for what was answered after its last request,
 // what a crash lost, and requests with no session (no messages), which
-// carry and get nothing. Passthrough prices nothing, so each of its
-// requests carries just its own version and `passthrough`.
+// carry and get nothing. Passthrough reports the same way, in state
+// `passthrough` and with no amounts, as it prices nothing.
 
 import { createHash } from 'node:crypto'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -75,10 +75,6 @@ const sorted = (v: unknown): string =>
 
 // A send's carrier-request-id (above): its conversation's key and its internal ID there.
 export const reqId = (key: string, id: number): string => `${key}.r${id}`
-
-// The headers a passthrough request gets: it prices nothing, so reports
-// nothing, and its state is the same for every request.
-export const tags = (prefix: string, version: string, policy: string): Record<string, string> => ({ [`${prefix}-version-hash`]: version, [`${prefix}-policy-hash`]: policy })
 
 // Dollars, as gateways log them: fixed digits, which stay plain decimals
 // however small, to well under a token's price.
@@ -115,7 +111,8 @@ export class Unreported {
     this.push(session, { version: this.version, model, policy, ...amounts, req })
   }
 
-  // A refusal's or error's report: unbilled, so no amounts.
+  // A report with no amounts: a refusal's or error's, unbilled, or any
+  // passthrough response's, as passthrough prices nothing.
   refused(session: string | undefined, model: string, policy: string, req?: string): void {
     this.push(session, { version: this.version, model, policy, req })
   }
@@ -137,7 +134,8 @@ export class Unreported {
     const o = session ? this.waiting.get(session)?.shift() : undefined
     if (!o) return {}
     return {
-      ...tags(this.prefix, o.version, o.policy),
+      [`${this.prefix}-version-hash`]: o.version,
+      [`${this.prefix}-policy-hash`]: o.policy,
       [`${this.prefix}-model`]: o.model,
       ...(o.cost !== undefined && { [`${this.prefix}-list-cost-usd`]: usd(o.cost) }),
       ...(o.savings !== undefined && { [`${this.prefix}-list-savings-estimated-usd`]: usd(o.savings) }),
