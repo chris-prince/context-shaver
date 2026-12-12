@@ -139,6 +139,35 @@ test("past the compaction's limit the client compacts, keeping the base and some
   assert.ok(Math.abs(w.tokens.reads - 12_000) < 1e-6 && Math.abs(w.tokens.writes - ((20_000 + 3400) + 20_000)) < 1e-6)
 })
 
+test('without the proxy, the client compacts again each time the rest regrows past the limit', () => {
+  // A 10k base; the client's conversation grows 60k a request, and the proxy
+  // keeps the prompt at 30k, so it never compacts.
+  const s = (i: number) =>
+    ({ ...at(i, 30_000, 60_000 * (i + 1) - 20_000), tokens: { d: 10_000 }, messages: [], defs: { key: 'd', systemPrompt: 400, tools: 600 } }) as unknown as Stats
+  const { at: limit, kept, summarized } = modelOf('claude-opus-5-5').compaction!
+  let c = cost([], HOUR)
+  const compactedAt: number[] = []
+  const rests: number[] = []
+  for (let i = 0; i < 9; i++) {
+    const n = c!.compactions
+    c = add(c, i ? s(i - 1) : undefined, s(i), usage(0, 10_000, 20_000), HOUR)
+    if (c!.compactions > n) compactedAt.push(i)
+    rests.push(c!.context!.rest)
+  }
+  // The rest without the proxy: 60k, 120k, then 180k (190k with the base,
+  // past 165k), which compacts to the 20k kept and the 3.4k the summary
+  // takes; it regrows 60k a request from there, so it passes the limit again
+  // every third request.
+  assert.equal(limit, 165_000)
+  const after = kept + summarized
+  assert.deepEqual(compactedAt, [2, 5, 8])
+  assert.deepEqual(rests, [60_000, 120_000, after, after + 60_000, after + 120_000, after, after + 60_000, after + 120_000, after])
+  assert.equal(c!.compactions, 3)
+  assert.equal(c!.waitMs, 3 * modelOf('claude-opus-5-5').compaction!.ms)
+  // The whole journal at once gives the same.
+  assert.deepEqual(cost(Array.from({ length: 9 }, (_, i) => ({ stats: s(i), usage: usage(0, 10_000, 20_000) })), HOUR), c)
+})
+
 // A 10K base and a 2K prompt, the rest a tool result.
 const sol = (minute: number, inputTokens: number, removedTokens: number, compacted?: true) =>
   ({ ...at(minute, inputTokens, removedTokens, 'gpt-6.1-sol'), ...(compacted && { compacted }), tokens: { d: 10_000, p: 2000, r: inputTokens - 12_000 }, messages: [{ key: 'p', kinds: { user: 1 } }, { key: 'r', kinds: { toolResults: 1 } }], defs: { key: 'd', systemPrompt: 400, tools: 600 } }) as unknown as Stats
