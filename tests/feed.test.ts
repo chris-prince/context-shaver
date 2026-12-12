@@ -22,17 +22,42 @@ const LITELLM = {
   'gpt-3.5-turbo': { litellm_provider: 'openai', mode: 'chat', input_cost_per_token: 0.5 * M, output_cost_per_token: 1.5 * M },
   'text-embedding-3-large': { litellm_provider: 'openai', mode: 'embedding', input_cost_per_token: 0.13 * M },
   'openai/gpt-6.2-sol': { litellm_provider: 'openrouter', mode: 'chat', input_cost_per_token: 9 * M },
+  // Google's are named with `gemini/` in LiteLLM's file.
   'gemini-9-pro': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 1 * M, output_cost_per_token: 2 * M, cache_read_input_token_cost: 0.1 * M },
+  'gemini/gemini-4-neon': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 3 * M, output_cost_per_token: 15 * M, cache_read_input_token_cost: 0.15 * M },
+  'gemini/gemini-2.5-pro': {
+    litellm_provider: 'gemini', mode: 'chat',
+    input_cost_per_token: 1.25 * M, output_cost_per_token: 10 * M, cache_read_input_token_cost: 0.125 * M,
+    input_cost_per_token_above_200k_tokens: 2.5 * M, output_cost_per_token_above_200k_tokens: 15 * M,
+  },
+  'gemini/deep-research-preview-04-2026': { litellm_provider: 'gemini', mode: 'chat', input_cost_per_token: 2 * M, output_cost_per_token: 12 * M },
+  'gemini/text-embedding-004': { litellm_provider: 'gemini', mode: 'embedding', input_cost_per_token: 0.1 * M },
+  'vertex_ai/gemini-4-neon': { litellm_provider: 'vertex_ai-language-models', mode: 'chat', input_cost_per_token: 9 * M },
 }
 
-test("the feed keeps OpenAI's and Anthropic's own chat models, in dollars per million, with OpenAI's write price and long prompts", () => {
+test("the feed keeps OpenAI's, Anthropic's and Google's own chat models, in dollars per million, with their write prices and long prompts", () => {
   const { models, skipped } = mapFeed(LITELLM, '2026-12-01')
   assert.deepEqual(models, {
     openai: { families: { 'gpt-sol': { models: { 'gpt-6.2-sol': { input: 2, output: 10, read: 0.1, write: 2.5, long: { over: 272_000, times: 2, output: 1.5 }, source: 'LiteLLM 2026-12-01' } } } } },
     // Anthropic's listed write price is the 5-minute rate, so it's left out.
     anthropic: { families: { 'claude-opus': { models: { 'claude-opus-9-9': { input: 4, output: 20, read: 0.4, source: 'LiteLLM 2026-12-01' } } } } },
+    // Without `gemini/`, writes at the input price, long prompts past 200k.
+    google: {
+      families: {
+        'gemini-neon': { models: { 'gemini-4-neon': { input: 3, output: 15, read: 0.15, write: 3, source: 'LiteLLM 2026-12-01' } } },
+        'gemini-pro': { models: { 'gemini-2.5-pro': { input: 1.25, output: 10, read: 0.125, write: 1.25, long: { over: 200_000, times: 2, output: 1.5 }, source: 'LiteLLM 2026-12-01' } } },
+      },
+    },
   })
-  assert.deepEqual(skipped, ['sample_spec', 'gpt-3.5-turbo'])
+  assert.deepEqual(skipped, ['sample_spec', 'gpt-3.5-turbo', 'deep-research-preview-04-2026'])
+})
+
+test("OpenCode's name for a Gemini model finds the feed's entry", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'shaver-feed-'))
+  writeFileSync(fileOf(dir, 'stock'), readFileSync(fileOf(ROOT, 'stock')))
+  writeFileSync(fileOf(dir, 'remote'), JSON.stringify(mapFeed(LITELLM, '2026-12-01').models))
+  const e = resolveIn(load(dir), 'google/gemini-4-neon').entry
+  assert.deepEqual([e.input, e.output, e.read, e.write], [3, 15, 0.15, 3])
 })
 
 test("a remote price that differs from stock's is named", () => {

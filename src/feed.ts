@@ -57,32 +57,47 @@ export function feedWarning(dir: string, data: string, now = Date.now()): string
   return `${FILE} download has failed past ${n} ${n === 1 ? 'try' : 'tries'}${since}.${state.error ? ` Last error: ${state.error}.` : ''}`
 }
 
-// Prices from LiteLLM's file, for OpenAI's and Anthropic's own chat models,
-// in dollars per million tokens. An entry needs input, output and cache-read
-// prices; one without them, or with a price that isn't a number of 0 or
-// more, is left out and named in `skipped`. Anthropic's listed write price
-// is the 5-minute rate, which would hide the 1-hour rate's 2×, so only
-// OpenAI's write price is kept.
+// LiteLLM's providers whose own chat models the feed keeps, the prefix their
+// names carry there, and the creator they're filed under.
+const CREATORS: Record<string, { prefix: string; creator: string }> = {
+  openai: { prefix: '', creator: 'openai' },
+  anthropic: { prefix: '', creator: 'anthropic' },
+  gemini: { prefix: 'gemini/', creator: 'google' },
+}
+
+// Prices from LiteLLM's file, for OpenAI's, Anthropic's and Google's own chat
+// models, in dollars per million tokens, Google's without their `gemini/`. An
+// entry needs input, output and cache-read prices; one without them, or with
+// a price that isn't a number of 0 or more, is left out and named in
+// `skipped`. Anthropic's listed write price is the 5-minute rate, which would
+// hide the 1-hour rate's 2×, so only OpenAI's write price is kept. Google's
+// caching charges nothing extra to write, and LiteLLM lists no write price,
+// so its writes are at the input price. A long prompt's prices are read from
+// the threshold in their names (272k for OpenAI's, 200k for Google's).
 export function mapFeed(raw: unknown, date: string): { models: ModelFile; skipped: string[] } {
   const models: ModelFile = {}
   const skipped: string[] = []
   if (typeof raw !== 'object' || raw === null) return { models, skipped }
   const M = 1e6
   const price = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * M * 1e6) / 1e6 : undefined)
-  for (const [name, m] of Object.entries(raw as Record<string, Record<string, unknown>>)) {
-    const creator = m?.litellm_provider
-    if ((creator !== 'openai' && creator !== 'anthropic') || !['chat', 'responses'].includes(m.mode as string) || /[/:]/.test(name)) continue
+  for (const [full, m] of Object.entries(raw as Record<string, Record<string, unknown>>)) {
+    const c = CREATORS[m?.litellm_provider as string]
+    if (!c || !full.startsWith(c.prefix) || !['chat', 'responses'].includes(m.mode as string)) continue
+    const name = full.slice(c.prefix.length)
+    if (/[/:]/.test(name)) continue
+    const creator = c.creator
     const e: Entry = { input: price(m.input_cost_per_token), output: price(m.output_cost_per_token), read: price(m.cache_read_input_token_cost) }
     if (e.input === undefined || e.output === undefined || e.read === undefined) {
       skipped.push(name)
       continue
     }
-    const write = creator === 'openai' ? price(m.cache_creation_input_token_cost) : undefined
+    const write = creator === 'openai' ? price(m.cache_creation_input_token_cost) : creator === 'google' ? e.input : undefined
     if (write !== undefined) e.write = write
-    const longIn = price(m.input_cost_per_token_above_272k_tokens)
-    const longOut = price(m.output_cost_per_token_above_272k_tokens)
-    if (longIn !== undefined && e.input > 0) {
-      e.long = { over: 272_000, times: Math.round((longIn / e.input) * 1e4) / 1e4 }
+    const over = Object.keys(m).map((k) => /^input_cost_per_token_above_(\d+)k_tokens$/.exec(k)?.[1]).find((k) => k !== undefined)
+    const longIn = price(m[`input_cost_per_token_above_${over}k_tokens`])
+    const longOut = price(m[`output_cost_per_token_above_${over}k_tokens`])
+    if (over && longIn !== undefined && e.input > 0) {
+      e.long = { over: Number(over) * 1000, times: Math.round((longIn / e.input) * 1e4) / 1e4 }
       if (longOut !== undefined && e.output > 0) e.long.output = Math.round((longOut / e.output) * 1e4) / 1e4
     }
     e.source = `LiteLLM ${date}`
