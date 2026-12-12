@@ -14,6 +14,7 @@ import { describe, isSideRequest, observe, render, type Stats } from '../src/sta
 import { harnessOf, type Harness } from '../src/harness.ts'
 import { record, replay } from '../src/journal.ts'
 import { messagesOf, objectsOf } from '../src/log.ts'
+import { markedTtl } from '../src/trim.ts'
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { request: { type: 'string' }, 'check-journal': { type: 'boolean' } } })
 const dir = positionals[0]
@@ -49,6 +50,10 @@ if (!(Number.isInteger(last) && 0 <= last && last < reqs.length)) {
 const count = (s: Stats | undefined, r: any) => {
   const body = { model: r.model, messages: messagesOf(r).map((p) => object(p.hash)), system: r.system.map((x: { hash: string }) => object(x.hash)), tools: r.tools.map((t: { hash: string }) => object(t.hash)) }
   const sent = describe(body, r.trimmedEnd ?? r.frontierEnd ?? { tools: 0, reasoning: 0 }, r.time, advanced.has(r.time))
+  // The cache TTL the breakpoints ask for, as the proxy sets it (server.ts,
+  // prepare), which the costs take over the model's own.
+  const ttl = markedTtl(body)
+  if (ttl) sent.ttl = ttl
   // The headers logged say what the proxy was told, where they say it.
   const h = r.headers && (harnessOf(undefined, r.headers) as Harness | undefined)
   if (isSideRequest(body.messages, h?.side?.(r.headers))) sent.suggestion = true
