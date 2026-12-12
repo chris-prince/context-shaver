@@ -168,7 +168,14 @@ if (unreported) {
 // shaving is frozen (Frozen); and which of the API's refusals of thinking its
 // route has given (Refusals). Its stats, for `shaver info`, are in its journal.
 type SkillList = { rules: SkillRule[]; at: number }
-type State = { applied: Clock; entries?: Record<string, number>; thinking?: Record<string, number>; thinkingAfter?: Record<string, string>; calls?: Record<string, number>; summarized?: number; merged?: number; offered?: number; skillList?: SkillList; frozen?: Frozen } & Refusals
+type State = { applied: Clock; entries?: Record<string, number>; thinking?: Record<string, number>; thinkingAfter?: Record<string, string>; calls?: Record<string, number>; summarized?: number; merged?: number; offered?: number; skillList?: SkillList; frozen?: Frozen; oneHourIgnored?: boolean } & Refusals
+
+// `oneHourIgnored`: the latest response to a request whose breakpoints asked
+// for an hour wrote only 5-minute entries, by its breakdown of writes by TTL
+// (as a gateway that drops `ttl`, or a Bedrock model before Claude 4.5, would).
+// The conversation's requests asking for an hour are then counted at 5
+// minutes, until a response writes 1-hour entries again. A response with no
+// breakdown says nothing either way.
 
 // Refusals that change how a conversation is shaved from then on, since they
 // come from its route, which stays: `joins`, a drop that joined thinking to
@@ -287,7 +294,7 @@ const latestOf = (key: string) => currentOf(key).stats
 // Why an answered request sent no summary fork: summaryForkOf's reasons, with
 // the threshold the turns fell short of, or the proxy's own.
 type Skip = (ForkSkip & { threshold?: number }) | { skip: 'side-request' | 'no-breakpoint' | 'in-flight' | 'turn-continues' | 'draining' }
-type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; entries: Record<string, number>; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string }
+type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; entries: Record<string, number>; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string; asked?: number; oneHourIgnored?: boolean }
 
 // The cache read the proxy predicts for a request, in message characters out
 // of `total`; and, where it carries an explicit breakpoint that reads further
@@ -333,8 +340,14 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   const own = withoutSideRequest(msgs, side)
   const held = heldTo(s?.applied ?? { requests: 0, turns: 0 }, own)
   const clock = clockOf(own)
-  const marked = markedTtl(body)
-  const model = { ...modelOf(body.model, body.provider), ...(marked && { ttl: marked }) }
+  // The TTL counted on: what the breakpoints ask for, but 5 minutes where the
+  // conversation's upstream gives that for an hour (State, oneHourIgnored),
+  // and never past --cache-ttl-seconds, so a write is priced at what lasts.
+  const asked = markedTtl(body)
+  const marked = asked === 3600 && s?.oneHourIgnored ? 300 : asked
+  const entry = modelOf(body.model, body.provider)
+  const ttl = marked ?? entry.ttl
+  const model = { ...entry, ...(ttl !== undefined && { ttl: Math.min(ttl, ttlMs / 1000) }) }
   // Where the client compacts, as its harness works it out (autocompact.ts):
   // null where it won't; else models.ts's figure, where that can't be said.
   const ac = autocompactAt(h?.name, { model: body.model, ...req })
@@ -557,7 +570,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
         return 'skip' in f && f.tokens !== undefined ? { ...f, threshold: after } : f
       }
     : undefined
-  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
+  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
   if (a['log-step-events']) {
     p.logDir = path.join(logRoot, key)
     if (forced) writeLine(p.logDir, { event: 'autocompact-trim', time, at, beforeTokens: forced.before, afterTokens: forced.after, requests: clock.requests, turns: clock.turns })
@@ -588,7 +601,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
     // The messages as the client sent them, when they went up changed, so
     // what was taken (a newest answer's thinking, say) can be rebuilt.
     const changed = msgs.length !== body.messages.length || msgs.some((m, i) => JSON.stringify(m) !== JSON.stringify(body.messages[i]))
-    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, ...((e) => e && { modelEntry: writePolicy(p.logDir, e) })(recorded(body.model).modelEntry), protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, msgs, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
+    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, ...((e) => e && { modelEntry: writePolicy(p.logDir, e) })(recorded(body.model).modelEntry), protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, ...(described.ttl && { ttl: described.ttl }), trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, msgs, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
   }
   return p
 }
@@ -1377,7 +1390,15 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   const lost = [...new Set([...(dropped ?? []), ...p.messages.flatMap((m, i) => (blocks(m).some((b) => unbound.has(b)) ? [i] : []))])]
   const after = p.proto.name === 'messages' && p.messages.at(-1)?.role === 'user' ? prefixesOf(p.messages) : undefined
   const thinkingAfter = after ? Object.fromEntries(content.signatures.filter(Boolean).map((sg) => [hash(sg), after])) : {}
-  const next = observe(p.stats, p.sent, inputTokens, u.output_tokens ?? 0, c && { defs: c.head, messages: c.messages, kinds: c.kinds }, lost, u.output_tokens_details?.thinking_tokens)
+  // Whether the upstream gave an hour where it was asked for, by the response's
+  // breakdown of writes by TTL (State, oneHourIgnored); this request is counted
+  // at what it got.
+  const ignored = p.asked === 3600 ? oneHourIgnored(u) : undefined
+  const sent = ignored === undefined ? p.sent : { ...p.sent, ttl: ignored ? 300 : 3600 }
+  if (p.logLine && sent.ttl) p.logLine.ttl = sent.ttl
+  if (ignored !== undefined && ignored !== !!p.oneHourIgnored)
+    console.error(`${new Date().toISOString()} shaver: ${p.key}'s upstream ${ignored ? 'wrote 5-minute cache entries where its requests ask for an hour, so they count as 5 minutes' : 'writes 1-hour cache entries again'}`)
+  const next = observe(p.stats, sent, inputTokens, u.output_tokens ?? 0, c && { defs: c.head, messages: c.messages, kinds: c.kinds }, lost, u.output_tokens_details?.thinking_tokens)
   const was = currentOf(p.key)
   record(journalOf(p.key), was.stats, next, u, cacheRead(p.predicted, next, u.cache_read_input_tokens ?? 0))
   current.set(p.key, { stats: next, cost: add(was.cost, was.stats, next, u, ttlMs) })
@@ -1385,23 +1406,36 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   // would, after a reply that ended the turn; so not while the turn goes on.
   const check = p.summaryFork && (draining ? { skip: 'draining' as const } : summaryForking.has(p.key) ? { skip: 'in-flight' as const } : reply?.ended === false ? { skip: 'turn-continues' as const } : p.summaryFork(textTokens(p.sent, next.tokens)))
   const due = check && !('skip' in check) ? check : undefined
-  save(p.key, { applied: p.applied, entries, thinking: { ...p.thinking, ...thinkingOf(u, content), ...(c && billedThinking(p.messages, c.reasoning)) }, thinkingAfter: { ...p.thinkingAfter, ...thinkingAfter }, calls: c && Object.fromEntries(c.calls), summarized: p.summarized, merged: p.merged, offered: due?.current ?? p.offered, skillList: p.skillList, frozen: p.freeze.frozen, ...p.refusals })
+  save(p.key, { applied: p.applied, entries, thinking: { ...p.thinking, ...thinkingOf(u, content), ...(c && billedThinking(p.messages, c.reasoning)) }, thinkingAfter: { ...p.thinkingAfter, ...thinkingAfter }, calls: c && Object.fromEntries(c.calls), summarized: p.summarized, merged: p.merged, offered: due?.current ?? p.offered, skillList: p.skillList, frozen: p.freeze.frozen, ...((ignored ?? p.oneHourIgnored) && { oneHourIgnored: true }), ...p.refusals })
   if (p.freeze.freezes) console.error(`${new Date().toISOString()} shaver: shaving frozen for ${p.key} (${p.freeze.gap} tokens a request not saved): ${p.freeze.freezes}`)
   // A reply with no text leaves the instructions where they'd go without one.
   if (due) void summarize(p, due, target, headers, reply?.text.some((t) => t.trim()) ? reply.text : undefined)
-  if (p.logDir && p.logLine) writeLine(p.logDir, { ...withReceivedDelta(p.logDir, p.logLine), ...usageFields(u), ...(attribution !== undefined && { attribution }), ...(served && { served }), ...(transformations && { inputTransformations: transformations }), ...(check && { summaryCheck: due ? 'sent' : check }) })
+  if (p.logDir && p.logLine) writeLine(p.logDir, { ...withReceivedDelta(p.logDir, p.logLine), ...usageFields(u, lifetimeMs(sent.ttl ?? modelOf(p.model, p.provider).ttl, ttlMs) / 1000), ...(attribution !== undefined && { attribution }), ...(served && { served }), ...(transformations && { inputTransformations: transformations }), ...(check && { summaryCheck: due ? 'sent' : check }) })
 }
 
-// A log line's counts from a request's usage.
-const usageFields = (u: Usage | undefined) =>
-  u && {
-    inputTokens: u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+// What a response's breakdown of writes by TTL says of a request that asked
+// for an hour: ignored where it wrote only 5-minute entries, not where it
+// wrote 1-hour ones, nothing where it has no breakdown or wrote nothing.
+const oneHourIgnored = (u: Usage): boolean | undefined => {
+  const b = u.cache_creation
+  return b?.ephemeral_1h_input_tokens ? false : b?.ephemeral_5m_input_tokens ? true : undefined
+}
+
+// A log line's counts from a request's usage. Writes with no breakdown by TTL
+// go under the TTL they were counted at (`ttl`, in seconds), else 5 minutes.
+const usageFields = (u: Usage | undefined, ttl?: number) => {
+  if (!u) return
+  const written = u.cache_creation_input_tokens ?? 0
+  const long = u.cache_creation ? (u.cache_creation.ephemeral_1h_input_tokens ?? 0) : ttl !== undefined && ttl > 300 ? written : 0
+  return {
+    inputTokens: u.input_tokens + (u.cache_read_input_tokens ?? 0) + written,
     cachedTokens: u.cache_read_input_tokens ?? 0,
-    writtenTokens60m: u.cache_creation?.ephemeral_1h_input_tokens ?? 0,
-    writtenTokens5m: (u.cache_creation_input_tokens ?? 0) - (u.cache_creation?.ephemeral_1h_input_tokens ?? 0),
+    writtenTokens60m: long,
+    writtenTokens5m: written - long,
     outputTokens: u.output_tokens ?? 0,
     ...(u.server_tool_use?.web_search_requests && { webSearches: u.server_tool_use.web_search_requests }),
   }
+}
 
 // Records a request answered as it came after its changed form was refused:
 // its line in the journal and its cost. The proxy's state stays as it was,

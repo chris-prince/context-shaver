@@ -50,9 +50,14 @@ if (!(Number.isInteger(last) && 0 <= last && last < reqs.length)) {
 const count = (s: Stats | undefined, r: any) => {
   const body = { model: r.model, messages: messagesOf(r).map((p) => object(p.hash)), system: r.system.map((x: { hash: string }) => object(x.hash)), tools: r.tools.map((t: { hash: string }) => object(t.hash)) }
   const sent = describe(body, r.trimmedEnd ?? r.frontierEnd ?? { tools: 0, reasoning: 0 }, r.time, advanced.has(r.time))
-  // The cache TTL the breakpoints ask for, as the proxy sets it (server.ts,
-  // prepare), which the costs take over the model's own.
-  const ttl = markedTtl(body)
+  // The cache TTL the proxy counted the request at, which the costs take over
+  // the model's own.
+  // BACKCOMPAT(2026-12-12)
+  //   Before: request lines didn't log the TTL counted at.
+  //   Shim: it's read from the breakpoints, as the proxy then did (trim.ts,
+  //   markedTtl), which misses an upstream that gave 5 minutes for an hour.
+  //   Remove when: logs from before 2026-12-12 are no longer read.
+  const ttl = r.ttl ?? markedTtl(body)
   if (ttl) sent.ttl = ttl
   // The headers logged say what the proxy was told, where they say it.
   const h = r.headers && (harnessOf(undefined, r.headers) as Harness | undefined)

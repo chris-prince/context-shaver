@@ -455,7 +455,7 @@ export function trimmedEnd(msgs: readonly ApiMsg[], policy: PartRules, clock: Cl
 // the horizon tests and replays of old logs assume. Automatic caching writes
 // at the input price, so a written character costs half the reads, and a
 // 5-minute write at 1.25x, unless the model prices its writes (models.ts).
-export const writeCost = (m: Model, automatic = false) => (m.price?.write ? m.price.write / m.price.input : automatic ? 1 : m.ttl === 300 ? 1.25 : 2) / (m.price ? m.price.read / m.price.input : 0.1) - 1 // M
+export const writeCost = (m: Model, automatic = false) => (m.price?.write ? m.price.write / m.price.input : automatic ? 1 : (m.ttl ?? Infinity) <= 300 ? 1.25 : 2) / (m.price ? m.price.read / m.price.input : 0.1) - 1 // M
 export const K = 40
 
 // What a thinking block bills, which its length does not show: Claude Code

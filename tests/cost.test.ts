@@ -86,6 +86,17 @@ test('a request with no price adds no dollars, and the requests after it cost wh
   assert.deepEqual(mixed.context, whole.context)
 })
 
+test('writes with no breakdown by TTL are priced at the TTL the request was counted at', () => {
+  const unsplit: Usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 1000 }
+  const of = (ttl?: number) => cost([{ stats: { ...at(0, 1000, 0), ...(ttl && { ttl }) }, usage: unsplit }], HOUR)!.actual
+  assert.equal(of(300), (1000 * 5) / 1e6)
+  assert.equal(of(3600), (1000 * 8) / 1e6)
+  // No TTL: the --cache-ttl-seconds cap, an hour here.
+  assert.equal(of(), (1000 * 8) / 1e6)
+  // The cap at 5 minutes prices them so too.
+  assert.equal(cost([{ stats: { ...at(0, 1000, 0), ttl: 3600 }, usage: unsplit }], 300e3)!.actual, (1000 * 5) / 1e6)
+})
+
 test("a request's 5-minute breakpoints make a 7-minute gap cold", () => {
   const five = { ...usage(10, 5000, 6990), cache_creation: { ephemeral_5m_input_tokens: 6990 } }
   const zero = { without: 0, actual: 0, saved: {}, compactions: 0, waitMs: 0 }

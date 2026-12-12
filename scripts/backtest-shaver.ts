@@ -209,9 +209,13 @@ function rebuild(dir: string): Conv {
   const h = harnessOf(path.basename(dir).split('-')[0], {}) as Harness | undefined
   const trims = new Map(lines.filter((e) => e.event === 'compaction').map((e) => [e.time, e]))
   const forced = new Set(lines.filter((e) => e.event === 'autocompact-trim').map((e) => e.time))
-  // Each model with the TTL its request's breakpoints asked for, as the proxy
-  // takes it (server.ts, prepare).
-  const ttlOf = (e: { system?: { hash: string }[] }, n: number) => markedTtl({ system: (e.system ?? []).map((b) => load(b.hash)), messages: sent[n] })
+  // Each model with the TTL the proxy counted its request at (server.ts,
+  // prepare).
+  // BACKCOMPAT(2026-12-12)
+  //   Before: request lines didn't log the TTL counted at.
+  //   Shim: it's read from the request's breakpoints, as the proxy then did.
+  //   Remove when: logs from before 2026-12-12 are no longer read.
+  const ttlOf = (e: { ttl?: number; system?: { hash: string }[] }, n: number) => e.ttl ?? markedTtl({ system: (e.system ?? []).map((b) => load(b.hash)), messages: sent[n] })
   const state = path.join(dir, '../../state', path.basename(dir) + '.json')
   // Where the client compacts, as the journal last had it at each request.
   const journal = state.replace(/\.json$/, '.journal.jsonl')

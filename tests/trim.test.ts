@@ -887,6 +887,8 @@ test('a model with cheaper reads makes a rewrite cost more of them', () => {
   assert.equal(writeCost(modelOf('claude-opus-5-5')), 39)
   // A 5-minute write is 1.25x input.
   assert.ok(Math.abs(writeCost({ ...modelOf('claude-haiku-5-5'), ttl: 300 }) - 11.5) < 1e-9)
+  // As is one capped below 5 minutes by --cache-ttl-seconds (server.ts, prepare).
+  assert.ok(Math.abs(writeCost({ ...modelOf('claude-haiku-5-5'), ttl: 120 }) - 11.5) < 1e-9)
   assert.ok(Math.abs(writeCost(modelOf('gpt-6-luna'), true) - 11.5) < 1e-9)
   // Sol reads at 0.05x input, not luna's 0.1x, so a write costs twice the reads.
   assert.ok(Math.abs(writeCost(modelOf('gpt-6.1-sol'), true) - 24) < 1e-9)

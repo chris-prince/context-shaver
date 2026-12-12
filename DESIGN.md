@@ -986,8 +986,15 @@ It prices each candidate, keeping and advancing, against the cache
 entries the conversation's earlier requests left. They are saved in the
 state with the time each was last written or read, and they expire after the
 TTL: an hour if every breakpoint asks for `"ttl": "1h"`, else the API's
-default of 5 minutes, which Bedrock clients often keep. Each breakpoint (a block with `cache_control`) leaves an entry for the
-prefix through it. A request reads the longest live entry it finds by looking
+default of 5 minutes, which Bedrock clients often keep; never past
+`--cache-ttl-seconds`. Where a response's breakdown of writes by TTL
+(`cache_creation`) shows only 5-minute entries for a request that asked for
+an hour, as a gateway that drops `ttl` would give, the conversation's requests
+count at 5 minutes until a response shows 1-hour entries again; `proxy.log`
+says so each time it changes. A response with no breakdown says nothing
+either way, and its writes are priced at the TTL the request was counted at.
+Each breakpoint (a block with `cache_control`) leaves an entry for the prefix
+through it. A request reads the longest live entry it finds by looking
 back at most 20 positions from each of its breakpoints. A position is a block,
 or a message's run of `tool_use` or `tool_result` blocks. The request writes
 from there to its last breakpoint. A written character costs M + 1 reads, where

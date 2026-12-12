@@ -198,7 +198,8 @@ export function add(c: Cost | undefined, prev: Stats | undefined, s: Stats, u: U
   const [deferred, skills] = [shaved(s, s.defs?.deferred), shaved(s, s.defs?.skills)]
   const base = [saving(deferred, 0), saving(skills, deferred)]
   const withoutAll = withoutRequest + (wo.compacted ? dollars(p, compaction, 0) : 0)
-  const actualRequest = dollars(p, actual, u.cache_creation?.ephemeral_5m_input_tokens ?? 0)
+  // Writes priced by the response's breakdown by TTL, else at the request's.
+  const actualRequest = dollars(p, actual, u.cache_creation ? (u.cache_creation.ephemeral_5m_input_tokens ?? 0) : short(actual))
 
   // A journal begun after the stats holds what was taken out before it with
   // no type. The client's compaction leaves none of it.
