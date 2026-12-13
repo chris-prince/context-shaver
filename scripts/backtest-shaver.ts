@@ -48,10 +48,15 @@
 // A Codex request is anchored with explicit breakpoints, as the proxy anchors
 // it by default; --no-codex-breakpoints leaves it unanchored, as
 // SHAVER_CODEX_BREAKPOINTS=0 does.
+// --best-horizon adds a row with each conversation's cheapest of a grid of
+// horizons (GRID), each run with a breakpoint on every block but thinking, so
+// each request reads all it shares with any live entry, however far back. The
+// policy still sets what's trimmed; only when trims are made varies, chosen
+// with hindsight. Afterwards, which horizons won how many conversations.
 // --memo-checks runs the memos' checks (memo.ts), with each request's messages'
 // contents frozen, and reports their tallies; it runs about as slowly as
 // with no memos.
-// Usage: [POLICY=<file>] bin/node-wrapper scripts/backtest-shaver.ts [--validate] [--since ISO] [--until ISO] [--first n] [--horizons JSON] [--compact-at tokens] [--no-compaction] [--no-rereads] [--no-codex-breakpoints] [--memo-checks] [--out file.jsonl] [proxy-data/logs/<conversation> ...]
+// Usage: [POLICY=<file>] bin/node-wrapper scripts/backtest-shaver.ts [--validate] [--since ISO] [--until ISO] [--first n] [--horizons JSON] [--compact-at tokens] [--no-compaction] [--no-rereads] [--no-codex-breakpoints] [--best-horizon] [--memo-checks] [--out file.jsonl] [proxy-data/logs/<conversation> ...]
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { blocks, clockOf, heldTo, type ApiMsg, type Block, type Clock } from '../src/items.ts'
@@ -87,6 +92,7 @@ const rereading = !(args.includes('--no-rereads') && !!args.splice(args.indexOf(
 if (args.includes('--memo-checks') && !!args.splice(args.indexOf('--memo-checks'), 1)) checks.on = true
 const compactAt = opt('--compact-at')
 const codexBreakpoints = !(args.includes('--no-codex-breakpoints') && !!args.splice(args.indexOf('--no-codex-breakpoints'), 1))
+const bestHorizon = args.includes('--best-horizon') && !!args.splice(args.indexOf('--best-horizon'), 1)
 const fromTime = opt('--since') ?? ''
 const until = opt('--until') ?? '9999'
 const outFile = opt('--out')
@@ -127,6 +133,30 @@ const HORIZONS: [string, (n: number, q: Req, since: number) => number][] = [
 const pieces = opt('--horizons')
 if (pieces) HORIZONS.splice(2, Infinity, ...(JSON.parse(pieces) as [string, [number, number, number, number?][]][]).map(([label, segs]): [string, (n: number, q: Req, since: number) => number] =>
   [label, (n, _q, since) => { const [from, k, slope, c] = segs.findLast(([f]) => f <= n + 1)!; const h = k + slope * (n + 1 - from); return Math.max(0, c === undefined ? h : Math.min(h, c * since)) }]))
+// --best-horizon's horizons, each run with a breakpoint on every block (steps);
+// the row is each conversation's cheapest of them.
+type Horizon = (n: number, q: Req, since: number) => number
+const GRID: [string, Horizon][] = [
+  ...[1, 2, 3, 5, 8, 12, 20, 30, 50].map((k): [string, Horizon] => [`K=${k}`, () => k]),
+  ...[0.25, 0.5, 0.75, 1, 1.5, 2].map((c): [string, Horizon] => [`${c}x since`, (_n, _q, since) => c * since]),
+  ...[0.5, 1].map((c): [string, Horizon] => [`${c}x left`, (_n, q) => c * q.left]),
+]
+const gridded = new Set<Horizon>(GRID.map(([, f]) => f))
+const BEST = 'best horizon (hindsight)'
+if (bestHorizon) HORIZONS.push([BEST, () => { throw new Error('the best-horizon row is the grid\'s cheapest') }])
+const won = new Map<string, number>()
+
+// The messages with a breakpoint on every block thinking can't carry, up to
+// the last breakpoint they already have: what's after it isn't written as
+// sent, and marking it would charge it as a write. Each message marked whole
+// is kept, so its blocks' worked-out prefixes are reused (trim.ts,
+// prefixThrough).
+const everywhereOf = new WeakMap<ApiMsg, ApiMsg>()
+const markAll = (m: ApiMsg): ApiMsg => everywhereOf.get(m) ?? everywhereOf.set(m, { ...m, content: blocks(m).map((b) => (b.cache_control || b.type === 'thinking' || b.type === 'redacted_thinking' ? b : { ...b, cache_control: { type: 'ephemeral' } })) }).get(m)!
+const everywhere = (ms: readonly ApiMsg[]): ApiMsg[] => {
+  const last = ms.findLastIndex((m) => blocks(m).some((b) => b.cache_control))
+  return ms.map((m, i) => (i < last ? markAll(m) : m))
+}
 
 // A message as sent without breakpoints (replay.ts, strip).
 function strip(m: ApiMsg): ApiMsg {
@@ -159,8 +189,10 @@ type Logged = { advanced: boolean; cacheState?: string; savedChars: number; rewr
 // the proxy forced a trim on it (server.ts, autocompact-trim); `estimate`:
 // a prompt's tokens as the proxy would estimate them before sending it;
 // `version`: Claude Code's (ccVersion); `output`: its output tokens;
-// `policy`: the one the proxy logged it ran under, where it logged one.
-type Req = { time: string; model: Model; auto: boolean; markable?: Markable; msgs: ApiMsg[]; logged?: Logged; sent: ApiMsg[]; inputTokens?: number; ratio: number; base: number; at?: number | null; forced: boolean; estimate: (msgs: readonly ApiMsg[]) => number | undefined; version?: string; output?: number; policy?: Rules; side?: boolean }
+// `policy`: the one the proxy logged it ran under, where it logged one;
+// `left`: the requests after it up to the client's next compaction request,
+// or to the conversation's end.
+type Req = { left: number; time: string; model: Model; auto: boolean; markable?: Markable; msgs: ApiMsg[]; logged?: Logged; sent: ApiMsg[]; inputTokens?: number; ratio: number; base: number; at?: number | null; forced: boolean; estimate: (msgs: readonly ApiMsg[]) => number | undefined; version?: string; output?: number; policy?: Rules; side?: boolean }
 type Thinking = Map<string, number>
 type Conv = { reqs: Req[]; broken: number; logged: number; h?: Harness; thinking: Thinking; chain: Summary[]; uses: Uses }
 // `cost`: tokens at the input price; `tokens`: each request's prompt as sent,
@@ -260,7 +292,8 @@ function rebuild(dir: string): Conv {
   // Each policy logged, as the proxy loaded it (log.ts, writePolicy).
   const policies = new Map<string, Rules>()
   const policyOf = (h?: string) => (h === undefined ? undefined : policies.get(h) ?? policies.set(h, rulesOf(policyNow(JSON.parse(readFileSync(path.join(objects, h + '.json'), 'utf8'))))).get(h))
-  const reqs = all.map((e, n): Req => ({ time: e.time, model: ((ttl) => ({ ...modelFor({ model: e.model, provider: e.provider, modelEntry: e.modelEntry && JSON.parse(readFileSync(path.join(objects, e.modelEntry + '.json'), 'utf8')) }), ...(ttl && { ttl }) }))(ttlOf(e, n)), auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
+  const compactions = all.flatMap((_, n) => (isCompaction(orig[n]) ? [n] : []))
+  const reqs = all.map((e, n): Req => ({ left: (compactions.find((c) => c > n) ?? all.length - 1) - n, time: e.time, model: ((ttl) => ({ ...modelFor({ model: e.model, provider: e.provider, modelEntry: e.modelEntry && JSON.parse(readFileSync(path.join(objects, e.modelEntry + '.json'), 'utf8')) }), ...(ttl && { ttl }) }))(ttlOf(e, n)), auto: e.protocol !== undefined && e.protocol !== 'messages', ...(e.protocol === 'responses' && codexBreakpoints && { markable: RESPONSES.markable }), msgs: marked(orig[n], sent[n]), logged: trims.get(e.time), sent: sent[n],
     ...(typeof e.inputTokens === 'number' && { inputTokens: e.inputTokens }), ratio: typeof e.inputTokens === 'number' && sentChars[n] ? e.inputTokens / sentChars[n] : convRatio, base: bytes(e.system) + bytes(e.tools), at: atOf(e.time), forced: forced.has(e.time), estimate: estimateOf(e.time),
     ...(h?.name === 'claude' && { version: ccVersion((e.system ?? []).map((b: { hash: string }) => load(b.hash))) }), ...(typeof e.outputTokens === 'number' && { output: e.outputTokens }), ...(e.policy !== undefined && { policy: policyOf(e.policy) }),
     // Whether the harness's logged headers say it's a side request, as the
@@ -322,6 +355,7 @@ const run = (...args: Parameters<typeof steps>): Tally => together([steps(...arg
 // has one; see `logged`), not POLICY's.
 function* steps({ reqs, h, thinking, chain: all, uses }: Conv, horizon: (n: number, q: Req, since: number) => number, trace?: (n: number, q: Req, d?: Logged) => void, asLogged = false): Generator<void, Tally> {
   const conv = h?.conventions ?? NO_CONVENTIONS
+  const marking = gridded.has(horizon)
   let applied: Clock = { requests: 0, turns: 0 }
   let sentRecords = 0
   let sentMerged = 0
@@ -365,7 +399,7 @@ function* steps({ reqs, h, thinking, chain: all, uses }: Conv, horizon: (n: numb
       const ps = positionsOf(m, 's', thinking, counting(q.model, q.auto))
       return ps.slice(0, readThrough(ps, live, q.model.lookback) + 1).reduce((x, p) => x + p.size, 0)
     }
-    const cold = (m: ApiMsg[]) => { const ps = positionsOf(m, 's', thinking, counting(q.model, q.auto)); return ps.some((p) => p.breakpoint) && readThrough(ps, live, q.model.lookback) < 0 }
+    const cold = (m: ApiMsg[]) => { const ps = positionsOf(marking ? everywhere(m) : m, 's', thinking, counting(q.model, q.auto)); return ps.some((p) => p.breakpoint) && readThrough(ps, live, q.model.lookback) < 0 }
     if ((records < chain.length || merged < allMerged) && cold(keep.msgs)) {
       records = chain.length
       merged = allMerged
@@ -388,7 +422,8 @@ function* steps({ reqs, h, thinking, chain: all, uses }: Conv, horizon: (n: numb
       return settledEnd(m, settled.get(k)!, 's', thinking, q.markable)
     }
     const end = endOf(keep.msgs)
-    const anchor = (m: ApiMsg[]) => {
+    const anchor = (m: ApiMsg[]) => (marking ? everywhere(placed(m)) : placed(m))
+    const placed = (m: ApiMsg[]) => {
       // As prepare places them: with automatic caching, three explicit ones, at the last live entry (liveEnd), where the messages stop matching them settled, and where they stop matching them trimmed as far as this turn's requests take them.
       if (q.markable) return [liveEnd(m, live, 's', thinking, q.markable), endOf(m), turnEndOf(m)].reduce((x, e) => anchored(x, e, 's', thinking, true), m)
       if (q.auto) return m
@@ -614,9 +649,16 @@ for (const [k, dir] of dirs.entries()) {
   // As the proxy ran it, `was`: each request's logged policy, at its model's
   // horizon.
   const asRan = policiesLogged(got)
-  const rows = together([...HORIZONS.map(([, f]) => steps(got, f)), ...(asRan ? [steps(got, modelHorizon, undefined, true)] : [])])
-  const by = rows.slice(0, HORIZONS.length)
-  const was = asRan ? rows[HORIZONS.length] : undefined
+  const plain = HORIZONS.filter(([label]) => label !== BEST)
+  const rows = together([...plain.map(([, f]) => steps(got, f)), ...(asRan ? [steps(got, modelHorizon, undefined, true)] : []), ...(bestHorizon ? GRID.map(([, f]) => steps(got, f)) : [])])
+  const by = rows.slice(0, plain.length)
+  const was = asRan ? rows[plain.length] : undefined
+  if (bestHorizon) {
+    const grid = rows.slice(plain.length + (asRan ? 1 : 0))
+    const best = grid.reduce((b, t, i) => (t.cost < grid[b].cost ? i : b), 0)
+    by.push(grid[best])
+    won.set(GRID[best][0], (won.get(GRID[best][0]) ?? 0) + 1)
+  }
   const base = was?.cost ?? by[1].cost
   const head = was ? `${LOGGED} ${(was.cost / 1e6).toFixed(2)}M ${was.trims}${made(was)} | ` : ''
   console.log(`${k + 1}/${dirs.length} ${path.basename(dir)} ${h?.name ?? 'unknown'} ${inWindow} req | ${head}${HORIZONS.map(([label], i) => `${label} ${i === 1 && !was ? `${(by[i].cost / 1e6).toFixed(2)}M` : pctOf(by[i].cost, base)} ${by[i].trims}${made(by[i])}`).join(' | ')}`)
@@ -643,4 +685,5 @@ for (const [name, t] of totals) {
   console.log(row(LOGGED, v.was))
   HORIZONS.forEach(([label], i) => console.log(row(label, v.by[i], v.was.cost)))
 }
+if (bestHorizon) console.log(`\n${BEST}, the horizons that won: ${[...won].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l} ${n}`).join(', ')}`)
 if (checks.on) console.log('\n' + report().join('\n'))
