@@ -59,6 +59,9 @@ export const NOTES: Array<[string, string, Category]> = [
   ['While bypass permissions mode is active', 'permission-mode', 'forever'],
   ['Codebase and user instructions', 'agents-md', 'forever'],
   ['Contents of .*/memory/MEMORY\\.md', 'memory', 'forever'],
+  // A nested rules file, attached once a session when a tool first touches its
+  // folder: its path with no "(…)" after it, which the files above have.
+  ['Contents of [^\\n]*[^)\\n]:\\n', 'nested-instructions', 'forever'],
   // Only the files that changed, each replacing its earlier copy: keyed by file.
   ['Instruction files were re-read', 'instructions-reread', 'latest'],
   ['The session context was re-read', 'session-reread', 'latest'],

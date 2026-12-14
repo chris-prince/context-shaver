@@ -22,7 +22,8 @@ const SAMPLES: Record<string, string> = {
   'permission-mode': 'While bypass permissions mode is active:\n\nYou can do much of your work through the Bash tool',
   'agents-md': 'Codebase and user instructions are shown below. Be sure to adhere to these instructions.',
   memory: "Contents of /Users/u/.claude/projects/p/memory/MEMORY.md (user's auto-memory, persists across conversations):",
-  'instructions-reread': 'Instruction files were re-read when this session started; these differ from their earlier copies',
+  'nested-instructions': 'Contents of /repo/web/.agents/rules/testing.md:\n\n# Testing\n\nUse the shared test helpers.',
+  'instructions-reread':'Instruction files were re-read when this session started; these differ from their earlier copies',
   'session-reread': 'The session context was re-read when this session started; these values replace the earlier ones:',
   guidance: "As you answer the user's questions, you can use the following context:\n# userEmail",
   'git-attribution': 'Attribution for git commits and pull requests you create in this session:',
@@ -97,6 +98,14 @@ test('an environment update is keyed by the fields it sets, and the date by one 
 test('an instructions re-read is keyed by the files it gives, present or gone', () => {
   const [reread] = notesOf(`${SAMPLES['instructions-reread']}:\n\nContents of /p/AGENTS.md (project instructions, checked into the codebase):\n\n# p\n\nInstructions no longer present: /m/MEMORY.md`)
   assert.deepEqual(reread.keys, ['instructions /p/AGENTS.md', 'instructions /m/MEMORY.md'])
+})
+
+test('a nested rules file is a note of its own, kept for good, and a file a re-read gives is not', () => {
+  const rules = (p: string) => ({ type: 'text', text: `<system-reminder>\nContents of ${p}:\n\n# Rules\n\nUse the helpers.\n\n</system-reminder>\n` })
+  const blocks = [rules('/repo/web/.agents/rules/a.md'), rules('/repo/.agents/rules/ts/b.md')]
+  assert.deepEqual(blocks.flatMap((b) => notesOfBlock(b)).map((n) => [n.kind, n.category]), [['nested-instructions', 'forever'], ['nested-instructions', 'forever']])
+  const reread = `${SAMPLES['instructions-reread']}:\n\nContents of /p/AGENTS.md (project instructions, checked into the codebase):\n\n# p`
+  assert.deepEqual(notesOf(reread).map((n) => n.kind), ['instructions-reread'])
 })
 
 test('blocks that are not text are one note each', () => {
