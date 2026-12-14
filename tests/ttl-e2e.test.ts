@@ -3,19 +3,31 @@
 // by TTL shows only 5-minute entries (as a gateway that drops `ttl` would
 // give), until one shows 1-hour entries again. Writes with no breakdown say
 // nothing of it, and are logged under the TTL the request was counted at.
+// scripts/stats-from-logs.ts replays the logs at the TTL counted.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { replay } from '../src/journal.ts'
 
 const ROOT = path.join(import.meta.dirname, '..')
 
-test("an upstream that writes 5 minutes for an hour is counted at 5 minutes until it writes an hour", async () => {
-  // What the upstream reports writing for each request, in order.
-  const writes: Array<Record<string, number> | undefined> = []
+type Breakdown = Record<string, number> | undefined
+type Proxy = {
+  dir: string
+  err: () => string
+  // Sends the next prompt, its breakpoint marked `mark`, and returns its
+  // request line once logged. The upstream reports writing `breakdown`.
+  send: (mark: object, breakdown: Breakdown) => Promise<any>
+}
+
+// Runs `fn` against a proxy logging step events, in front of an upstream that
+// answers every request with 1000 tokens written.
+async function withProxy(fn: (p: Proxy) => Promise<void>) {
+  const writes: Breakdown[] = []
   const server = createServer((req, res) => {
     req.resume()
     req.on('end', () => {
@@ -59,12 +71,10 @@ test("an upstream that writes 5 minutes for an hour is counted at 5 minutes unti
       child.on('exit', () => fail(new Error(err)))
     })
     const msgs: object[] = []
-    // Sends the next prompt, its breakpoint asking for an hour, and returns
-    // its request line once logged. The tool makes it the conversation's, not
-    // a side request.
-    const send = async (breakdown: Record<string, number> | undefined) => {
+    // The tool makes each request the conversation's, not a side request.
+    const send = async (mark: object, breakdown: Breakdown) => {
       writes.push(breakdown)
-      msgs.push({ role: 'user', content: [{ type: 'text', text: `prompt ${msgs.length}`, cache_control: { type: 'ephemeral', ttl: '1h' } }] })
+      msgs.push({ role: 'user', content: [{ type: 'text', text: `prompt ${msgs.length}`, cache_control: mark }] })
       const r = await fetch(`${url}/v1/messages`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-claude-code-session-id': 'ttl-test' },
@@ -82,6 +92,20 @@ test("an upstream that writes 5 minutes for an hour is counted at 5 minutes unti
       }
       assert.fail('no request line')
     }
+    await fn({ dir, err: () => err, send })
+  } finally {
+    child.kill()
+    server.close()
+  }
+}
+
+const HOUR = { type: 'ephemeral', ttl: '1h' }
+// What Claude Code sends where it doesn't ask for an hour (on an API key, say):
+// the API's 5 minutes.
+const PLAIN = { type: 'ephemeral' }
+
+test("an upstream that writes 5 minutes for an hour is counted at 5 minutes until it writes an hour", async () => {
+  await withProxy(async ({ dir, err, send }) => {
     const flagged = () => {
       const states = path.join(dir, 'state')
       const f = readdirSync(states).find((n) => n.endsWith('.json') && !n.includes('.journal') && !n.includes('.ids') && n !== 'unreported.json')!
@@ -89,16 +113,40 @@ test("an upstream that writes 5 minutes for an hour is counted at 5 minutes unti
     }
     const seen = (r: any) => [r.ttl, r.writtenTokens5m, r.writtenTokens60m, flagged()]
     // No breakdown: counted at the hour asked for, and logged so.
-    assert.deepEqual(seen(await send(undefined)), [3600, 0, 1000, false])
+    assert.deepEqual(seen(await send(HOUR, undefined)), [3600, 0, 1000, false])
     // Only 5-minute writes: this request and the next are counted at 5 minutes.
-    assert.deepEqual(seen(await send({ ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 })), [300, 1000, 0, true])
-    assert.match(err, /upstream wrote 5-minute cache entries where its requests ask for an hour/)
-    assert.deepEqual(seen(await send(undefined)), [300, 1000, 0, true])
+    assert.deepEqual(seen(await send(HOUR, { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 })), [300, 1000, 0, true])
+    assert.match(err(), /upstream wrote 5-minute cache entries where its requests ask for an hour/)
+    assert.deepEqual(seen(await send(HOUR, undefined)), [300, 1000, 0, true])
     // 1-hour writes again: back to the hour.
-    assert.deepEqual(seen(await send({ ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 })), [3600, 0, 1000, false])
-    assert.match(err, /upstream writes 1-hour cache entries again/)
-  } finally {
-    child.kill()
-    server.close()
-  }
+    assert.deepEqual(seen(await send(HOUR, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 })), [3600, 0, 1000, false])
+    assert.match(err(), /upstream writes 1-hour cache entries again/)
+  })
+})
+
+// Unmarked breakpoints are 5 minutes, which the costs must not take as the
+// --cache-ttl-seconds cap (an hour by default): a replay that did made every
+// pause under an hour warm, and its savings falsely negative.
+test('stats-from-logs replays requests with unmarked breakpoints at 5 minutes, from old logs too', async () => {
+  await withProxy(async ({ dir, send }) => {
+    const five = { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }
+    assert.equal((await send(PLAIN, five)).ttl, 300)
+    await send(PLAIN, five)
+    const [session] = readdirSync(path.join(dir, 'logs'))
+    const events = path.join(dir, 'logs', session, 'step_events.jsonl')
+    // The TTLs the script journals: it writes the journal under $TMPDIR.
+    const replayed = () => {
+      const tmp = mkdtempSync(path.join(dir, 'tmp-'))
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts/stats-from-logs.ts'), path.join(dir, 'logs', session), '--check-journal'], { env: { ...process.env, TMPDIR: tmp }, encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr)
+      const [j] = readdirSync(tmp)
+      return [...replay(path.join(tmp, j, 'journal.jsonl'))].map((s) => s.ttl)
+    }
+    assert.deepEqual(replayed(), [300, 300])
+    // Logs from before request lines held the TTL: it's read from the breakpoints.
+    const lines = readFileSync(events, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    writeFileSync(events, lines.map(({ ttl, ...e }) => JSON.stringify(e)).join('\n') + '\n')
+    assert.ok(!readFileSync(events, 'utf8').includes('"ttl"'))
+    assert.deepEqual(replayed(), [300, 300])
+  })
 })
