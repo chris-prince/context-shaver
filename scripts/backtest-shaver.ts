@@ -70,7 +70,7 @@ import { isCompaction, isSideRequest, keyOf, promptTokens, type Stats, withoutSi
 import { mergedOf, promptHash, promptsOf, summarized, validChain, type Summary } from '../src/summary.ts'
 import { messagesOf, objectsOf, receivedOf } from '../src/log.ts'
 import { checks, contentsFrozen, newRequest, report } from '../src/memo.ts'
-import { anchored, apply, counting, decide, entriesOf, fullyTrimmed, liveEnd, markedTtl, positionsOf, readThrough, settledEnd, sizeOf, trimmedInTurn, type Markable } from '../src/trim.ts'
+import { anchored, apply, counting, decide, entriesOf, fullyTrimmed, liveEnd, markedTtl, positionsOf, rates, readThrough, settledEnd, sizeOf, trimmedInTurn, type Markable } from '../src/trim.ts'
 import { RESPONSES } from '../src/responses.ts'
 import { usesOf, wholeIn, type Uses } from './rereads.ts'
 
@@ -329,9 +329,6 @@ function renumbered(chain: readonly Summary[], msgs: readonly ApiMsg[]): Summary
   }
   return out
 }
-
-// Read and write prices relative to input (replay.ts and trim.ts, writeCost).
-const rates = (m: Model, auto: boolean) => ({ read: m.price ? m.price.read / m.price.input : 0.1, write: m.price?.write ? m.price.write / m.price.input : auto ? 1 : 2 })
 
 // Rows run over a conversation together, a request at a time: each request is
 // one for the memos (memo.ts, newRequest), as in the proxy, so the rows share
