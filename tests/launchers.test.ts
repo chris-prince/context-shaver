@@ -239,6 +239,74 @@ for (const [launcher, harness] of [['codex-via-shaver', 'codex'], ['claude-via-s
   }
 }
 
+// --run names the harness to run, as a wrapper that runs a launcher in front
+// of the harness it chose passes it: `<launcher> <harness> <args>`.
+
+// A harness that prints its path, each argument, then where it was sent.
+const fakeHarness = (file: string) =>
+  script(file, `printf '%s\\n' "$0" "$@" "base=\${ANTHROPIC_BASE_URL-unset}"`)
+const REAL_LAUNCHERS = [
+  ['claude-via-shaver', 'SHAVER_REAL_CLAUDE_LOCATIONS', 'claude'],
+  ['codex-via-shaver', 'SHAVER_REAL_CODEX_LOCATIONS', 'codex'],
+  ['opencode-via-shaver', '', 'opencode'],
+] as const
+
+for (const [launcher, locations, harness] of REAL_LAUNCHERS) {
+  test(`${launcher}: --run runs the ${harness} named, through the proxy, over any other, even run by a ${harness} it ran`, () => {
+    const root = checkout([launcher, 'node-wrapper'])
+    const given = fakeHarness(path.join(root, `given/${harness}`))
+    const other = fakeHarness(path.join(root, `other/${harness}`))
+    // As a teammate's launcher finds them: run by the harness the parent's
+    // launcher ran, whose PID that launcher noted.
+    const env: Record<string, string> = { SHAVER_LAUNCHER_PID: String(process.pid), SHAVER_DEPTH: '1', SHELL: other }
+    if (locations) env[locations] = other
+    {
+      const { status, out, err } = run(root, launcher, ['--run', given, 'x', '--run', '--'], env)
+      assert.equal(status, 0, err)
+      assert.equal(out[0], given)
+      assert.ok(out.join(' ').includes('x --run --'), out.join('\n'))
+      if (harness === 'claude') assert.ok(out.at(-1)!.startsWith(`base=http://127.0.0.1:${PORT}/harness/claude`), out.join("\n"))
+      if (harness === 'codex') assert.ok(out.some((a) => a.startsWith(`openai_base_url="${VIA}`)), out.join('\n'))
+    }
+  })
+}
+
+test('--run that is not an executable file, or is the launcher itself, stops the launch', () => {
+  for (const [launcher, , harness] of REAL_LAUNCHERS) {
+    const root = checkout([launcher, 'node-wrapper'])
+    const plain = path.join(root, harness)
+    fs.writeFileSync(plain, '')
+    for (const bad of [plain, path.join(root, 'none'), path.join(root, 'co/bin', launcher)]) {
+      const { status, err } = run(root, launcher, ['--run', bad])
+      assert.equal(status, 1)
+      assert.match(err, new RegExp(`${launcher}: --run `))
+    }
+    assert.equal(run(root, launcher, ['--run']).status, 1)
+  }
+})
+
+for (const [launcher, , harness] of REAL_LAUNCHERS.slice(0, 2)) {
+  test(`${launcher}: after a prelaunch that moves the checkout, the launcher runs again with --run kept`, () => {
+    const root = checkout([launcher, 'node-wrapper'])
+    const git = (...args: string[]) => spawnSync('git', ['-C', path.join(root, 'co'), '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' })
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'pinned before')
+    const prelaunch = script(path.join(root, 'prelaunch'), `git -C '${root}/co' -c user.name=t -c user.email=t@t commit -q --allow-empty -m pinned`)
+    const given = fakeHarness(path.join(root, `given/${harness}`))
+    const { status, out, err } = run(root, launcher, ['--run', given, 'x'], { SHAVER_PRELAUNCH: prelaunch, SHELL: '/nonexistent' })
+    assert.equal(status, 0, err)
+    assert.equal(out[0], given)
+  })
+
+  test(`${launcher}: --run with a command that never reaches the model runs the ${harness} named as it is`, () => {
+    const root = checkout([launcher, 'node-wrapper'], 1)
+    const given = fakeHarness(path.join(root, `given/${harness}`))
+    const { status, out } = run(root, launcher, ['--run', given, '--version'])
+    assert.equal(status, 0)
+    assert.deepEqual(out, [given, '--version', 'base=unset'])
+  })
+}
+
 // The lock (pin_install). macOS has no flock(1), so a Python one stands in for
 // it, first on the PATH; it takes flock(2) on the descriptor given, as
 // flock(1) does. These test the script's use of the lock, not flock(1).
@@ -323,6 +391,18 @@ test('SHAVER_REAL_CODEX_LOCK: a release with no such file runs Codex as found', 
   fs.symlinkSync('releases/r1', path.join(root, 'current'))
   const { out } = run(root, 'codex-via-shaver', [], { SHAVER_REAL_CODEX_LOCATIONS: `${root}/current/codex`, SHAVER_REAL_CODEX_LOCK: '.lk' })
   assert.equal(out[0], `${root}/current/codex`)
+})
+
+test('SHAVER_REAL_CODEX_LOCK (with a stand-in for flock(1)): --run runs the Codex named as it is, with no lock', { skip: !python && 'no python3' }, () => {
+  const root = checkout(['codex-via-shaver'], 1)
+  release(root, 'r1')
+  fs.symlinkSync('releases/r1', path.join(root, 'current'))
+  pinned(root)
+  const { status, out } = run(root, 'codex-via-shaver', ['--run', `${root}/current/codex`], {
+    PATH: `${root}/flock-bin:${process.env.PATH}`, SHAVER_REAL_CODEX_LOCK: '.lk',
+  })
+  assert.equal(status, 0)
+  assert.deepEqual(out, [`${root}/current/codex`, 'free'])
 })
 
 // opencode-via-shaver: its providers merged over the user's own config. $SHELL

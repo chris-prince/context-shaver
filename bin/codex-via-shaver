@@ -21,11 +21,26 @@
 # (DESIGN.md); there, running `codex` would run the wrapper, which would run
 # this again. SHAVER_REAL_CODEX_LOCK, with it, names a lock file that keeps
 # Codex's release from being removed while it runs (pin_install).
+#
+# --run PATH, as the first argument, names the Codex to run, over both, and the
+# arguments after it are Codex's, as they are: for a wrapper that runs a
+# launcher in front of the Codex it chose, as `<launcher> <codex> <args>`
+# (DESIGN.md), or an alias.
 set -euo pipefail
 
 me=$(readlink -f "$0")
 bin=$(dirname "$me")
 die() { echo "codex-via-shaver: $*" >&2; exit 1; }
+
+given=
+case ${1:-} in
+  --run) [[ $# -ge 2 ]] || die "--run needs the path of a Codex"; given=$2; shift 2 ;;
+esac
+if [[ -n $given ]]; then
+  [[ -f $given && -x $given ]] || die "--run $given is not an executable file"
+  [[ $(readlink -f "$given") != "$me" ]] || die "--run $given is this launcher, not Codex"
+  [[ ${1:-} != --stand-in ]] || die "--stand-in is for a wrapper given a Codex in place of the real one, not with --run"
+fi
 
 # The subcommand: the first argument, past any -c/--config options, as a
 # wrapper puts those first. Nothing if any other option comes first, as its
@@ -65,10 +80,15 @@ if [[ -n ${SHAVER_PRELAUNCHED:-} ]]; then
 elif [[ -n ${SHAVER_PRELAUNCH:-} && ${1:-} != --stand-in && -z $direct ]]; then
   head=$(git -C "$bin" rev-parse HEAD 2>/dev/null) || head=
   "$SHAVER_PRELAUNCH" --prelaunch codex </dev/null || true
-  [[ $(git -C "$bin" rev-parse HEAD 2>/dev/null || :) == "$head" ]] || SHAVER_PRELAUNCHED=1 exec "$me" "$@"
+  [[ $(git -C "$bin" rev-parse HEAD 2>/dev/null || :) == "$head" ]] ||
+    SHAVER_PRELAUNCHED=1 exec "$me" ${given:+--run "$given"} "$@"
 fi
 
-if [[ -n ${SHAVER_REAL_CODEX_LOCATIONS:-} ]]; then
+if [[ -n $given ]]; then
+  # As in claude-via-shaver: a path given needs no guard against running this
+  # again, which a nested launch through the wrapper would trip.
+  real=$given
+elif [[ -n ${SHAVER_REAL_CODEX_LOCATIONS:-} ]]; then
   # The first entry with a match wins; within a glob, the newest match.
   real=
   IFS=: read -ra entries <<<"$SHAVER_REAL_CODEX_LOCATIONS"
@@ -204,7 +224,7 @@ pin_install() {
   done
   return 0
 }
-if [[ -n ${SHAVER_REAL_CODEX_LOCATIONS:-} && -n ${SHAVER_REAL_CODEX_LOCK:-} ]]; then
+if [[ -z $given && -n ${SHAVER_REAL_CODEX_LOCATIONS:-} && -n ${SHAVER_REAL_CODEX_LOCK:-} ]]; then
   pin_install
 fi
 

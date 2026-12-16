@@ -222,9 +222,35 @@ a teammate session inherits, is left as it is.
 Some setups set the base URL only after `claude` starts: a wrapper installed as
 `claude` that runs its own proxy for each session, on a new port each time, and
 then runs Claude Code. A launcher run before it can't see that URL, and the
-wrapper replaces the one it's given, so context-shaver would be bypassed. If the
-wrapper lets you choose the binary it runs (often an environment variable
-naming its path), give it `claude-via-shaver` itself: run by the wrapper, it
+wrapper replaces the one it's given, so context-shaver would be bypassed.
+
+If the wrapper can run a command in front of the binary it chooses, as `nice`
+or `caffeinate` run one, that is the way to use it: give it
+`claude-via-shaver --run` (or `codex-via-shaver --run`, or
+`opencode-via-shaver --run`). Run as `<launcher> --run <binary> <args>`, the
+launcher runs exactly that binary, in place of finding one itself, and chains
+to the base URL the wrapper set, as above. The wrapper keeps choosing,
+fetching and checking the binary, so nothing here needs to know where it keeps
+them, or to keep a release from being removed while it runs:
+
+```bash
+export <WRAPPER_RUN_VIA_VAR>="$HOME/context-shaver/bin/claude-via-shaver --run"
+claude [claude args ...]
+```
+
+`--run <binary>` must come first, and every argument after the binary is the
+binary's, passed on as it is. It wins over
+`SHAVER_REAL_CLAUDE_LOCATIONS` and over the shell's `claude`, and as the binary
+is named, a launcher run again from a session it started, as a teammate's is
+through the wrapper, isn't taken for a loop. It works without a wrapper as
+well: `alias claude='claude-via-shaver --run ~/.local/bin/claude'`.
+Use one way or the other, not both: a wrapper told to run `claude-via-shaver`
+as its binary and also to run its binary via `claude-via-shaver --run` would
+run the launcher through itself.
+
+If the wrapper can't run a command in front of its binary but lets you choose
+the binary it runs (often an environment variable naming its path), give it
+`claude-via-shaver` itself: run by the wrapper, it
 sees the base URL the wrapper set and chains to it, as above. Tell it where the
 real Claude Code is with `SHAVER_REAL_CLAUDE_LOCATIONS`: paths or globs of
 versioned installs, separated by colons, as on `PATH`. The first with a match is

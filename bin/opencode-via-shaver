@@ -10,17 +10,31 @@
 #
 # OpenCode is `opencode` as typed at your prompt, run by your login shell so an
 # alias or function for it there applies (one that keeps the machine awake, say).
+# As in claude-via-shaver, --run PATH, as the first argument, names the
+# OpenCode to run instead, and the arguments after it are OpenCode's.
 set -euo pipefail
 
-bin=$(dirname "$(readlink -f "$0")")
+me=$(readlink -f "$0")
+bin=$(dirname "$me")
 die() { echo "opencode-via-shaver: $*" >&2; exit 1; }
-# As in claude-via-shaver: a parent with the PID this last ran `opencode` as is
-# that `opencode` running this again, an alias or wrapper, which would loop.
-depth=${SHAVER_DEPTH:-0}
-[[ ${SHAVER_LAUNCHER_PID:-} != "$PPID" && $depth -lt 5 ]] ||
-  die "run again by the opencode it ran; \`opencode\` at your prompt must not run this"
-export SHAVER_LAUNCHER_PID=$$ SHAVER_DEPTH=$((depth + 1))
-real=("${SHELL:-bash}" -lic 'opencode "$@"' opencode)
+
+given=
+case ${1:-} in
+  --run) [[ $# -ge 2 ]] || die "--run needs the path of an OpenCode"; given=$2; shift 2 ;;
+esac
+if [[ -n $given ]]; then
+  [[ -f $given && -x $given ]] || die "--run $given is not an executable file"
+  [[ $(readlink -f "$given") != "$me" ]] || die "--run $given is this launcher, not OpenCode"
+  real=("$given")
+else
+  # As in claude-via-shaver: a parent with the PID this last ran `opencode` as is
+  # that `opencode` running this again, an alias or wrapper, which would loop.
+  depth=${SHAVER_DEPTH:-0}
+  [[ ${SHAVER_LAUNCHER_PID:-} != "$PPID" && $depth -lt 5 ]] ||
+    die "run again by the opencode it ran; \`opencode\` at your prompt must not run this"
+  export SHAVER_LAUNCHER_PID=$$ SHAVER_DEPTH=$((depth + 1))
+  real=("${SHELL:-bash}" -lic 'opencode "$@"' opencode)
+fi
 # As in claude-via-shaver: a proxy that can't start leaves OpenCode to run
 # without it, its config as it is, but for an OPENCODE_CONFIG_CONTENT pointing
 # at the proxy (one a shell inherited from a session run through it, say),

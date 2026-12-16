@@ -16,11 +16,25 @@
 # this stands in for Claude Code under a wrapper that sets the base URL itself
 # once it starts (DESIGN.md); there, running `claude` would run the wrapper,
 # which would run this again.
+#
+# --run PATH, as the first argument, names the Claude Code to run, over both,
+# and the arguments after it are Claude Code's, as they are: for a wrapper that
+# runs a launcher in front of the Claude Code it chose, as
+# `<launcher> <claude> <args>` (DESIGN.md), or an alias.
 set -euo pipefail
 
 me=$(readlink -f "$0")
 bin=$(dirname "$me")
 die() { echo "claude-via-shaver: $*" >&2; exit 1; }
+
+given=
+case ${1:-} in
+  --run) [[ $# -ge 2 ]] || die "--run needs the path of a Claude Code"; given=$2; shift 2 ;;
+esac
+if [[ -n $given ]]; then
+  [[ -f $given && -x $given ]] || die "--run $given is not an executable file"
+  [[ $(readlink -f "$given") != "$me" ]] || die "--run $given is this launcher, not Claude Code"
+fi
 
 # A command that never reaches the model, such as `plugin list --json`, which a
 # wrapper runs for its own setup, or --version, runs Claude Code as it is, with
@@ -50,10 +64,15 @@ if [[ -n ${SHAVER_PRELAUNCHED:-} ]]; then
 elif [[ -n ${SHAVER_PRELAUNCH:-} && -z $direct ]]; then
   head=$(git -C "$bin" rev-parse HEAD 2>/dev/null) || head=
   "$SHAVER_PRELAUNCH" --prelaunch claude </dev/null || true
-  [[ $(git -C "$bin" rev-parse HEAD 2>/dev/null || :) == "$head" ]] || SHAVER_PRELAUNCHED=1 exec "$me" "$@"
+  [[ $(git -C "$bin" rev-parse HEAD 2>/dev/null || :) == "$head" ]] ||
+    SHAVER_PRELAUNCHED=1 exec "$me" ${given:+--run "$given"} "$@"
 fi
 
-if [[ -n ${SHAVER_REAL_CLAUDE_LOCATIONS:-} ]]; then
+if [[ -n $given ]]; then
+  # A path given can't be this, so needs no guard against running it again; a
+  # teammate's launcher, run by the Claude Code this ran, would trip that guard.
+  real=$given
+elif [[ -n ${SHAVER_REAL_CLAUDE_LOCATIONS:-} ]]; then
   # The first entry with a match wins; within a glob, the newest match.
   real=
   IFS=: read -ra entries <<<"$SHAVER_REAL_CLAUDE_LOCATIONS"
