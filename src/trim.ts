@@ -7,7 +7,7 @@
 // trimmed prefix and the prompt cache keeps reading it; decide says when moving
 // it pays. The latest request and the current turn are never touched.
 
-import type { Model } from './models.ts'
+import { writePrice, type Model } from './models.ts'
 import { blocks, CLAUDE_CODE, GROUP_KINDS, heldTo, isGroupKind, isSkillBody, isThinking, itemsOf, READ, READ_RESULT, readPairs, readsOf, requestsOf, turnsOf, type ApiMsg, type Block, type Clock, type Conventions, type Item, type Kind } from './items.ts'
 import { hash, isNote, preambleEnd } from './log.ts'
 import { checked, checks, perRequest } from './memo.ts'
@@ -452,11 +452,15 @@ export function trimmedEnd(msgs: readonly ApiMsg[], policy: PartRules, clock: Cl
 // the warm requests expected to read what a trim saved before the cache next
 // goes cold: 40 at an hour's TTL (context-shaver's local/notes.md, "Light
 // compaction"). The proxy now asks the model (models.ts, horizon); K stays
-// the horizon tests and replays of old logs assume. Automatic caching writes
-// at the input price, so a written character costs half the reads, and a
-// 5-minute write at 1.25x, unless the model prices its writes (models.ts).
+// the horizon tests and replays of old logs assume. A 5-minute write is at
+// 1.25x, unless the model prices its writes, as cost.ts counts them (models.ts,
+// writePrice). A model with no price is taken, with automatic caching, to write
+// at the input price, so a written character costs half the reads.
 // rates gives both relative to input, for the backtest to price with.
-export const rates = (m: Model, automatic = false) => ({ read: m.price ? m.price.read / m.price.input : 0.1, write: m.price?.write ? m.price.write / m.price.input : automatic ? 1 : (m.ttl ?? Infinity) <= 300 ? 1.25 : 2 })
+export const rates = (m: Model, automatic = false) => {
+  const short = (m.ttl ?? Infinity) <= 300
+  return { read: m.price ? m.price.read / m.price.input : 0.1, write: m.price ? writePrice(m.price, short) / m.price.input : automatic ? 1 : writePrice({ input: 1 }, short) }
+}
 export const writeCost = (m: Model, automatic = false) => ((r) => r.write / r.read - 1)(rates(m, automatic)) // M
 export const K = 40
 

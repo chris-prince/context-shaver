@@ -797,6 +797,9 @@ specific: a creator (`openai`), its `families` (`gpt-sol`), and their `models`
   a price needs `input`, `output` and `read`, each 0 or more, so a free model
   is priced at 0. `long` prices prompts over `over` tokens at `times` the
   input price and `output` times the output price.
+- A model without `write` writes at `writeTimes` its input price, set on it
+  or on its family, creator or provider; without either, at 1.25x input for
+  5 minutes and 2x for the hour, as Anthropic's do.
 - The rest: `ttl` (seconds), `lookback`, `lookbackCounts`,
   `summaryThreshold`, `compaction`, `providers` (an entry per provider, for a
   model served at different prices), and `source`, saying where values came

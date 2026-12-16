@@ -35,7 +35,7 @@
 // trim's cost. On one whose rules changed, the rest goes to the shaves whose
 // rules did, the rewriting being theirs.
 
-import { lifetimeMs, modelFor, PROMPTS_KEPT, type Compaction, type Entry, type Price } from './models.ts'
+import { lifetimeMs, modelFor, PROMPTS_KEPT, writePrice, type Compaction, type Entry, type Price } from './models.ts'
 import { keptTokens } from './compact-keep.ts'
 import { BASE, baseOf, promptsOf, removedByType, type Stats } from './stats.ts'
 
@@ -144,10 +144,10 @@ const keptOf = (c: Compaction, s: Stats, rest: number) => {
 }
 
 // A request's tokens in dollars; writes at the hour's price but for the share
-// written for 5 minutes, or at the model's own write price.
+// written for 5 minutes, or at the model's own write price (models.ts, writePrice).
 function dollars(p: Price, t: Tokens, short: number): number {
   const long = p.long && t.uncached + t.reads + t.writes > p.long.over ? p.long : undefined
-  const writes = p.write ? t.writes * p.write : (short * 1.25 + (t.writes - short) * 2) * p.input
+  const writes = short * writePrice(p, true) + (t.writes - short) * writePrice(p, false)
   return ((t.uncached * p.input + t.reads * p.read + writes) * (long?.times ?? 1) + t.output * p.output * (long?.output ?? long?.times ?? 1)) / 1e6
 }
 

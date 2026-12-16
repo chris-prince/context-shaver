@@ -15,9 +15,10 @@
 // Fields, all optional at every level:
 // - input, output, read, write: dollars a million tokens. A price needs input,
 //   output and read. Writes cost 1.25x input at the 5-minute TTL and 2x at the
-//   hour; with automatic caching (protocol.ts) they're billed as plain input,
-//   which usage reports as uncached. A model whose writes cost something else
-//   gives `write`.
+//   hour, as Anthropic's do. A model whose writes cost something else gives
+//   `write`, or `writeTimes`, its write price as a multiple of its input price,
+//   which, set on a creator, family or provider, its models without a `write`
+//   have too (models.ts, writePrice). cost.ts and trim.ts price writes alike.
 // - long: { over, times, output }: a prompt over `over` tokens costs `times`
 //   as much in all, but its output `output` times as much where that's given.
 // - lookback: how far back from a breakpoint a request finds an entry
@@ -128,8 +129,16 @@
     // Codex in use"): writes at 1.25x input, the latest 50 breakpoints looked
     // through, and entries kept at least 30 minutes after their last use. A
     // Codex session read nearly all of it after 35 minutes and nothing after 59,
-    // so the 30 minutes is what's counted on.
+    // so the 30 minutes is what's counted on. The prompt-caching guide's table
+    // of model differences (2026-12-15) charges 1.25x input for a write only
+    // from GPT-5.6 on; GPT-5.5 and the models before it have "no additional
+    // cache-write charge", so a model without a write price writes at the input
+    // price. LiteLLM lists a write price for the GPT-5.6-and-later models and
+    // for none before them, so one priced only by the feed (models.remote.json,
+    // gpt-5.1, gpt-5.4-2026-03-05) has none, and the families below that hold
+    // only GPT-5.6-and-later models give their 1.25x.
     "ttl": 1800,
+    "writeTimes": 1,
     // The lookback the Codex models are counted on for: 20 input items, about
     // the least a probe has measured on any of them. How far their cache looks
     // back has differed by upstream and by week (each family's probes, below:
@@ -175,14 +184,18 @@
       "gpt": {
         "models": {
           // OpenAI's pricing page's Standard tier (2026-12-03), long context
-          // included; writes at 1.25x input, as gpt-5.6-terra's. Here so a
-          // proxy without the price feed still prices them. Lookback, TTL and
-          // compaction are OpenAI's above, not probed.
-          "gpt-5.4": { "input": 2.5, "output": 15, "read": 0.25, "write": 3.125, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" },
-          "gpt-5.5": { "input": 5, "output": 30, "read": 0.5, "write": 6.25, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" }
+          // included. Writes at the input price: the page gives neither a
+          // write price, and GPT-5.5 and the models before it have "no
+          // additional cache-write charge" (above). Here so a proxy without
+          // the price feed still prices them. Lookback, TTL and compaction are
+          // OpenAI's above, not probed.
+          "gpt-5.4": { "input": 2.5, "output": 15, "read": 0.25, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" },
+          "gpt-5.5": { "input": 5, "output": 30, "read": 0.5, "long": { "over": 272000, "times": 2, "output": 1.5 }, "source": "OpenAI pricing page 2026-12-03" }
         }
       },
       "gpt-luna": {
+        // Only GPT-5.6-and-later models: writes at 1.25x input (above).
+        "writeTimes": 1.25,
         // Luna's lookback counts input items, as sol's does (probed on
         // 2026-11-19): read with 79 items after the cached prefix, nothing
         // with 80, at 16.3K tokens after it unpadded and 7.3K with 3 padding
@@ -195,6 +208,8 @@
         }
       },
       "gpt-sol": {
+        // Only GPT-5.6-and-later models: writes at 1.25x input (above).
+        "writeTimes": 1.25,
         // Sol's window is 272K (`codex debug models`, Codex 0.163.0). Its
         // lookback counts input items: probed on 2026-11-19 through Codex
         // 0.165.0 (probe-codex-model-details.ts lookback --pads), with 0, 1 and
@@ -225,6 +240,8 @@
         }
       },
       "gpt-terra": {
+        // Only GPT-5.6-and-later models: writes at 1.25x input (above).
+        "writeTimes": 1.25,
         // Prices from OpenRouter's listings (2026-11-16): reads at 0.05x input,
         // writes at 1.25x. The TTL was probed on 2026-11-16 through OpenRouter
         // (check-prices.ts --lifetime): entries read after 1, 15 and 28
@@ -251,6 +268,8 @@
         }
       },
       "gpt-astra": {
+        // Only GPT-5.6-and-later models: writes at 1.25x input (above).
+        "writeTimes": 1.25,
         // Prices from OpenRouter's listings: reads at 0.1x input, writes at
         // 1.25x. The TTL is terra's (probed 2026-11-16). The lookback counts
         // input items (probed on 2026-11-19): astra read with 79 items after
@@ -287,7 +306,7 @@
               // 128-token prefix, found however far back it is. Warm requests
               // read their entry reliably (26 of 26 there; every one in a real
               // OpenCode session here).
-              "deepinfra": { "input": 0.14, "output": 0.42, "read": 0.0042, "lookback": "unlimited", "summaryThreshold": 7000 }
+              "deepinfra": { "input": 0.14, "output": 0.42, "read": 0.0042, "writeTimes": 1, "lookback": "unlimited", "summaryThreshold": 7000 }
             }
           }
         }

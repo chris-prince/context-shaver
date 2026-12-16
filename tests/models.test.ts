@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { complete, entryOf, familyOf, fileOf, load, loaded, modelFrom, modelKeys, modelOf, parse, resolveIn, ROOT, tableInUse, type ModelFile } from '../src/models.ts'
 import { unreadWarning } from '../src/unread.ts'
+import { spent, type Usage } from '../src/cost.ts'
+import { rates, writeCost } from '../src/trim.ts'
 
 const stock = load(ROOT)
 
@@ -95,6 +97,63 @@ test('a model only a higher layer has gets its creator and family from stock', (
   const m = modelFrom(resolveIn(t, 'openai/gpt-6.3-sol').entry)
   assert.deepEqual([m.price?.input, m.ttl, m.compaction?.at], [1, 1800, 244_800])
   assert.equal(resolveIn(t, 'gpt-6.3-sol').key, 'gpt-6.3-sol')
+})
+
+test('a remote-only alias writes at its family’s rate, and cost.ts and trim.ts price its writes alike', () => {
+  // As the feed writes them: LiteLLM lists no write price for either.
+  const remote = { openai: { families: { gpt: { models: { 'gpt-5.4-2026-03-05': { input: 2.5, output: 15, read: 0.25 } } }, 'gpt-sol': { models: { 'gpt-6.2-sol-2026-11-20': { input: 2, output: 10, read: 0.1 } } } } } }
+  const t = load(dir({ remote }))
+  const entry = (name: string) => resolveIn(t, name).entry
+  // 100K tokens written (under the 272K long-prompt price), unsplit: OpenAI's
+  // usage gives no TTL, so cost.ts took them for an hour's at 2x input.
+  const written: Usage = { input_tokens: 0, cache_creation_input_tokens: 100_000, output_tokens: 0 }
+  const perM = (name: string) => (spent(name, undefined, written, entry(name)) / 100_000) * 1e6
+  // A dated sol writes at gpt-6.2-sol's 1.25x, its family's.
+  assert.equal(modelFrom(entry('gpt-6.2-sol-2026-11-20')).price?.write, 2.5)
+  assert.equal(modelFrom(entry('gpt-6.2-sol-2026-11-20')).price?.write, modelFrom(entry('gpt-6.2-sol')).price?.write)
+  assert.ok(Math.abs(perM('gpt-6.2-sol-2026-11-20') - perM('gpt-6.2-sol')) < 1e-9)
+  // A model from before GPT-5.6 writes at the input price, OpenAI's.
+  assert.equal(modelFrom(entry('gpt-5.4-2026-03-05')).price?.write, 2.5)
+  assert.ok(Math.abs(perM('gpt-5.4-2026-03-05') - 2.5) < 1e-9)
+  // trim.ts counts a write at the price cost.ts does, with automatic caching or not.
+  for (const name of ['gpt-6.2-sol-2026-11-20', 'gpt-5.4-2026-03-05'])
+    for (const auto of [true, false]) {
+      const m = modelFrom(entry(name))
+      assert.ok(Math.abs(rates(m, auto).write * m.price!.input - perM(name)) < 1e-9, `${name} ${auto}`)
+    }
+})
+
+test('gpt-5.4 and gpt-5.5 write at the input price, with the feed or without it', () => {
+  // OpenAI's pricing page lists no write price for either, and its
+  // prompt-caching guide charges 1.25x for a write only from GPT-5.6 on.
+  // The feed lists them, as LiteLLM does, with no write price.
+  const remote = { openai: { families: { gpt: { models: { 'gpt-5.4': { input: 2.5, output: 15, read: 0.25 }, 'gpt-5.5': { input: 5, output: 30, read: 0.5 } } } } } }
+  const written: Usage = { input_tokens: 0, cache_creation_input_tokens: 100_000, output_tokens: 0 }
+  for (const t of [stock, load(dir({ remote }))])
+    for (const [name, input] of [['gpt-5.4', 2.5], ['gpt-5.5', 5]] as const) {
+      const m = modelFrom(resolveIn(t, name).entry)
+      assert.equal(m.price?.write, input, name)
+      assert.ok(Math.abs((spent(name, undefined, written, resolveIn(t, name).entry) / 100_000) * 1e6 - input) < 1e-9, name)
+      assert.equal(rates(m, true).write, 1, name)
+    }
+})
+
+test("a provider's writeTimes prices its writes: DeepInfra's DeepSeek writes at the input price", () => {
+  const m = modelOf('deepseek/deepseek-v4.1-flash', 'deepinfra')
+  assert.equal(m.price?.write, 0.14)
+  const written: Usage = { input_tokens: 0, cache_creation_input_tokens: 1e6, output_tokens: 0 }
+  assert.ok(Math.abs(spent('deepseek/deepseek-v4.1-flash', 'deepinfra', written) - 0.14) < 1e-9)
+  assert.ok(Math.abs(writeCost(m, true) - (1 / 0.03 - 1)) < 1e-9)
+})
+
+test("Anthropic's writes are unchanged: 1.25x input for 5 minutes, 2x for the hour", () => {
+  const m = modelOf('claude-opus-5-5')
+  assert.equal(m.price?.write, undefined)
+  const u = (m5: number, h1: number): Usage => ({ input_tokens: 0, cache_creation_input_tokens: m5 + h1, cache_creation: { ephemeral_5m_input_tokens: m5, ephemeral_1h_input_tokens: h1 }, output_tokens: 0 })
+  assert.equal(spent('claude-opus-5-5', undefined, u(1e6, 0)), 5)
+  assert.equal(spent('claude-opus-5-5', undefined, u(0, 1e6)), 8)
+  assert.equal(writeCost(modelOf('claude-opus-5-5')), 39)
+  assert.ok(Math.abs(writeCost({ ...m, ttl: 300 }) - 24) < 1e-9)
 })
 
 test('a free model is priced at 0', () => {

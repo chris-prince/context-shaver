@@ -32,14 +32,17 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { modelOf } from '../src/models.ts'
 import { messagesOf } from '../src/log.ts'
+import { rates } from '../src/trim.ts'
 
 type Counts = { input_tokens: number; cached_tokens: number; cache_write_tokens: number; output_tokens: number }
 type Line = { event: string; time: string; model?: string; inputTokens?: number; cachedTokens?: number; predictedCachedChars?: number; headIds?: string[]; system?: { hash: string }[]; tools?: { hash: string }[]; attribution?: { items: Record<string, Counts> } }
 
-// What a model reads and writes at, as a fraction of its input price, and its TTL in ms.
+// What a model reads and writes at, as a fraction of its input price, as the
+// proxy plans with them (trim.ts, rates), and its TTL in ms.
 const cache = (name = '') => {
-  const { price, ttl = 1800 } = modelOf(name)
-  return price ? { READ: price.read / price.input, WRITE: (price.write ?? 1.25 * price.input) / price.input, TTL: ttl * 1000 } : { READ: 0.1, WRITE: 1.25, TTL: ttl * 1000 }
+  const m = modelOf(name)
+  const { read, write } = rates(m, true)
+  return { READ: read, WRITE: write, TTL: (m.ttl ?? 1800) * 1000 }
 }
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { since: { type: 'string' }, until: { type: 'string' } } })
 const [since, until] = [values.since ? Date.parse(values.since) : -Infinity, values.until ? Date.parse(values.until) : Infinity]

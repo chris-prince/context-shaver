@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { modelOf, type Model } from '../src/models.ts'
+import { modelOf, writePrice, type Model } from '../src/models.ts'
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: { provider: { type: 'string' }, lifetime: { type: 'boolean' } } })
 if (!positionals.length) {
@@ -75,7 +75,7 @@ async function send(model: string, text: string, ttl?: '1h'): Promise<Usage> {
 // What our prices give, as src/cost.ts counts them.
 function priced(m: Model, u: Usage, ttl?: '1h') {
   const p = m.price!
-  const write = p.write ?? p.input * (ttl ? 2 : 1.25)
+  const write = writePrice(p, !ttl)
   const long = p.long && u.prompt > p.long.over ? p.long : undefined
   const uncached = u.prompt - u.cached - u.written
   return { prompt: (long?.times ?? 1) * (uncached * p.input + u.written * write + u.cached * p.read) / 1e6, output: (long?.output ?? long?.times ?? 1) * (u.output * p.output) / 1e6 }

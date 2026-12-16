@@ -14,6 +14,12 @@ import type { Unread } from './unread.ts'
 // Dollars a million tokens (models.stock.json, input, output, read, write and long).
 export type Price = { input: number; output: number; read: number; write?: number; long?: { over: number; times: number; output?: number } }
 
+// A written token's dollars a million: the model's write price (its own, or
+// its writeTimes, modelFrom), else Anthropic's 1.25x input for an entry that
+// lasts 5 minutes (`short`) and 2x for one that lasts the hour. cost.ts,
+// trim.ts and scripts/check-prices.ts all price writes by it.
+export const writePrice = (p: Pick<Price, 'input' | 'write'>, short: boolean) => p.write ?? p.input * (short ? 1.25 : 2)
+
 export type Model = {
   price?: Price
   lookback: number
@@ -48,6 +54,7 @@ export type Entry = {
   output?: number
   read?: number
   write?: number
+  writeTimes?: number
   long?: { over?: number; times?: number; output?: number }
   lookback?: number | 'unlimited'
   lookbackCounts?: 'items'
@@ -110,6 +117,7 @@ const FIELDS: Record<string, (v: unknown) => boolean> = {
   output: count,
   read: count,
   write: count,
+  writeTimes: count,
   ttl: count,
   summaryThreshold: count,
   lookback: (v) => count(v) || v === 'unlimited',
@@ -242,10 +250,14 @@ export function resolveIn(t: Table, name: string): Resolved {
 export function modelFrom(e: Entry, provider?: string): Model {
   const { providers, ...rest } = e
   const p = { ...rest, ...(provider ? providers?.[provider] : undefined) }
+  // A model with no write price of its own writes at its writeTimes, which it
+  // can have from its family or creator, so a dated or remote-only name
+  // (gpt-5.4-2026-03-05) writes at the rate its family does.
+  const write = p.write ?? (p.input !== undefined && p.writeTimes !== undefined ? Math.round(p.input * p.writeTimes * 1e6) / 1e6 : undefined)
   const price: Price | undefined =
     p.input === undefined || p.output === undefined || p.read === undefined
       ? undefined
-      : { input: p.input, output: p.output, read: p.read, ...(p.write !== undefined && { write: p.write }), ...(p.long && { long: p.long as Price['long'] }) }
+      : { input: p.input, output: p.output, read: p.read, ...(write !== undefined && { write }), ...(p.long && { long: p.long as Price['long'] }) }
   return {
     ...DEFAULT,
     ...(price && { price }),
