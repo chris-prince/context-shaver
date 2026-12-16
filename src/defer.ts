@@ -72,18 +72,21 @@ export function dropTools(body: Body, rules: readonly ToolRule[], always: readon
   return bytes
 }
 
-export function forceDefer(body: Body, rules: readonly ToolRule[], always: readonly string[], searchTool?: Record<string, unknown>): number {
-  if (!searchOn(body, searchTool)) return 0
-  if (searchTool && body.tools?.some((t) => t.type === searchTool.type)) return 0
+// Defers the tools `rules` defer, if `body` can search for them. Gives the
+// bytes of each one's definition, by name.
+export function forceDefer(body: Body, rules: readonly ToolRule[], always: readonly string[], searchTool?: Record<string, unknown>): Map<string, number> {
+  const sizes = new Map<string, number>()
+  if (!searchOn(body, searchTool)) return sizes
+  if (searchTool && body.tools?.some((t) => t.type === searchTool.type)) return sizes
   const env = envOf(body)
   const defer = new Set(deferrable(body, rules, always))
-  if (!defer.size) return 0
-  const bytes = (body.tools ?? []).filter((t) => defer.has(t.name)).reduce((n, t) => n + JSON.stringify(t).length, 0)
+  if (!defer.size) return sizes
+  for (const t of body.tools ?? []) if (t.name && defer.has(t.name)) sizes.set(t.name, JSON.stringify(t).length)
   body.tools = body.tools?.map((t) => (defer.has(t.name) ? { ...t, defer_loading: true } : t))
   if (searchTool) body.tools?.push(searchTool)
   else {
     const list = (t: string) => t.replace(HEAD, HEAD + [...defer].join('\n') + '\n')
     for (const m of env) m.content = typeof m.content === 'string' ? list(m.content) : m.content.map((b) => (b.text?.includes(HEAD) ? { ...b, text: list(b.text) } : b))
   }
-  return bytes
+  return sizes
 }

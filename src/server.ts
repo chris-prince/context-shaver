@@ -36,7 +36,7 @@ import { totals } from './totals.ts'
 import { conversationId, harnessOf, loggedHeaders, NO_CONVENTIONS, type Harness } from './harness.ts'
 import { autocompactAt } from './autocompact.ts'
 import { load as loadLaunch, type LaunchVals } from './launch-vals.ts'
-import { bornFrom, bornOf, compactedSince, counted, describe, estimate, isCompaction, isSideRequest, keyOf, observe, promptTokens, splitShaved, textTokens, tokensOf, withoutSideRequest, type Forks, type Sent, type Stats } from './stats.ts'
+import { bornFrom, bornOf, compactedSince, counted, describe, estimate, isCompaction, isSideRequest, keyOf, loadedOf, observe, promptTokens, splitShaved, textTokens, tokensOf, withoutSideRequest, type Forks, type Sent, type Stats } from './stats.ts'
 import { cacheRead, ignoredMarks, journalKeys, LastCalls, newestCall, record, recordBare, recordFork, recordResent, sideKey, written, type BareLine, type ForkKind, type ForkLine, type Why } from './journal.ts'
 import { add, addBare, addResent, spent, type Cost, type Usage } from './cost.ts'
 import { localHost, route } from './via.ts'
@@ -357,7 +357,8 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   // What it takes out of the base: deferred tools, and skills off the list.
   const toolRules = toolRulesOf(policy, h?.name)
   const dropped = h && toolRules ? dropTools(body, toolRules, h.alwaysLoaded) : 0
-  const deferred = proto.defers && h?.defers && toolRules ? forceDefer(body, toolRules, h.alwaysLoaded, proto.searchTool) : 0
+  const deferredSizes = proto.defers && h?.defers && toolRules ? forceDefer(body, toolRules, h.alwaysLoaded, proto.searchTool) : new Map<string, number>()
+  const deferred = [...deferredSizes.values()].reduce((n, b) => n + b, 0)
   const skillList = skillListOf(s, live.size > 0, now)
   const { cut: skills, trimmed: skillsTrimmed } = skillList ? shaveSkills(body, skillList.rules) : { cut: 0 }
   const seed = seedOf(body.model, body.tools, body.system, !auto)
@@ -520,6 +521,8 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   // A record takes its turns' prompts out of the messages; the stats count them still.
   const described = { ...describe(body, trimmed, time, !!forced || d?.advanced || records > before || merged > mergedBefore, conv, h?.alwaysLoaded), turns: msgs.filter(isPrompt).length }
   if (deferred + dropped) described.defs.deferred = deferred + dropped
+  const loaded = loadedOf(msgs, deferredSizes)
+  if (loaded) described.defs.loaded = loaded
   if (skills) described.defs.skills = skills
   if (skillsTrimmed) splitShaved(described, skillsTrimmed)
   described.defs.shaves = { tools: hash(JSON.stringify(toolRules ?? [])), skills: hash(JSON.stringify(skillList?.rules ?? [])) }
@@ -807,7 +810,7 @@ async function probeCodexToolSearch(context: { target: string; headers: Record<s
     const { body, render, rules, always } = context.real
     const tools = (body.tools ?? []).map(({ defer_loading, ...t }) => t)
     const deferred = { ...body, tools: [...tools] }
-    if (!forceDefer(deferred, rules, always, searchTool)) return { result: 'inconclusive', detail: 'The policy defers none of this request\'s tools.' }
+    if (!forceDefer(deferred, rules, always, searchTool).size) return { result: 'inconclusive', detail: 'The policy defers none of this request\'s tools.' }
     const names = (deferred.tools ?? []).filter((t) => t.defer_loading).map((t) => t.name)
     const loaded = { ...deferred, tools: (deferred.tools ?? []).map(({ defer_loading, ...t }) => t) }
     const asked = (c: Canonical, text: string) => render({ ...c, messages: [{ role: 'user', content: [{ type: 'text', text }] }] }) as any

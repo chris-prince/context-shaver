@@ -87,14 +87,15 @@ const shaved = (s: Stats, bytes = 0) => (s.defs && bytes ? ((s.tokens[s.defs.key
 
 // A request's base without the proxy: with the tool definitions it deferred
 // and the skill list it shortened.
-// Blind spot: a deferred tool the model loads with ToolSearch is expanded into
-// the conversation from then on, so it's paid for there, while it's still
-// counted here as deferred. The estimate then pays for it twice, overstating
-// the saving (and the deferral share) by about its size a request; the
-// ToolSearch request itself, a cost of deferring, isn't charged to it either.
+// Blind spot: the ToolSearch request that loads a deferred tool, a cost of
+// deferring, isn't charged to it.
 const baseWithout = (s: Stats) => (s.defs ? baseOf(s) + shaved(s, s.defs.deferred) + shaved(s, s.defs.skills) : 0)
-// The client's own (untrimmed) prompt past the base.
-const clientRest = (s: Stats) => s.inputTokens + (s.removedTokens ?? 0) - (s.defs ? baseOf(s) : 0)
+// The client's own (untrimmed) prompt past the base, but the deferred tools
+// its messages load (Sent.defs.loaded): the API expands each into the
+// conversation, while without the proxy each is in the base already. Before
+// 2026-12-16 they weren't journaled, so the estimate pays for them twice
+// there, overstating the saving by about their size a request.
+const clientRest = (s: Stats) => s.inputTokens + (s.removedTokens ?? 0) - (s.defs ? baseOf(s) + shaved(s, s.defs.loaded) : 0)
 // The prompt without the proxy after a request, before any compaction.
 const contextOf = (s: Stats): Context => ({ rest: clientRest(s), client: clientRest(s), cached: baseWithout(s) + clientRest(s) })
 

@@ -47,8 +47,12 @@ export type Sent = {
   // skill rules it was sent with; none before 2026-10-29. `toolsAlways` is the
   // bytes of the tools sent in full that the harness always keeps loaded
   // (Harness.alwaysLoaded), which no rule defers or drops; none with no
-  // harness known, or before 2026-11-03.
-  defs: { key: string; systemPrompt: number; tools: number; toolsAlways?: number; sections?: Record<string, number>; deferred?: number; skills?: number; shaves?: { tools: string; skills: string } }
+  // harness known, or before 2026-11-03. `loaded` is the bytes of the tools
+  // the proxy deferred that the client's messages load by tool_reference
+  // (loadedOf), once a reference: the API expands each into the conversation,
+  // which without the proxy would not hold it, the base holding it already
+  // (cost.ts, clientRest); none before 2026-12-16.
+  defs: { key: string; systemPrompt: number; tools: number; toolsAlways?: number; sections?: Record<string, number>; deferred?: number; skills?: number; loaded?: number; shaves?: { tools: string; skills: string } }
   ends: { tools: number; reasoning: number }
   // Whether the proxy advanced its trim on this request.
   advanced: boolean
@@ -206,6 +210,11 @@ function referenced(m: ApiMsg): string[] {
       for (const c of b.content as Block[]) if (c.type === 'tool_reference') out.push(String(c.tool_name))
   return out
 }
+
+// The bytes of the tools in `sizes`, by name, that the messages load by
+// tool_reference, once a reference.
+export const loadedOf = (msgs: readonly ApiMsg[], sizes: ReadonlyMap<string, number>): number =>
+  msgs.reduce((n, m) => n + referenced(m).reduce((k, t) => k + (sizes.get(t) ?? 0), 0), 0)
 
 export function describe(body: { model: string; provider?: string; messages: ApiMsg[]; system?: unknown; tools?: Tool[] }, ends: Sent['ends'], time: string, advanced = false, conv: Conventions = CLAUDE_CODE, always?: readonly string[]): Sent {
   const msgs = body.messages

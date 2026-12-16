@@ -25,6 +25,17 @@ test('otherwise the trimmed-out tokens are read on a hit and written on a miss',
   assert.deepEqual(without(prev, at(1, 13_000, 9000), usage(10, 5000, 7990), HOUR).tokens, { uncached: 10, reads: 5000, writes: 16_990, output: 0 })
 })
 
+test('a deferred tool the conversation loads is in the base without the proxy, not also in the conversation', () => {
+  // A 10k base of 1000 bytes; the proxy deferred 200 bytes of tools (2k), of
+  // which the conversation loads 100 bytes (1k), counted in its 15k prompt.
+  const s = (loaded?: number) => ({ ...at(0, 15_000, 0), tokens: { d: 10_000 }, defs: { key: 'd', systemPrompt: 400, tools: 600, deferred: 200, ...(loaded && { loaded }) } }) as unknown as Stats
+  const all = (t: { uncached: number; reads: number; writes: number }) => t.uncached + t.reads + t.writes
+  // Without the proxy: the 12k base and the 4k conversation but the loaded 1k.
+  assert.equal(all(without(undefined, s(100), usage(0, 0, 15_000), HOUR).tokens), 16_000)
+  // Journals from before Sent.defs.loaded count it twice still.
+  assert.equal(all(without(undefined, s(), usage(0, 0, 15_000), HOUR).tokens), 17_000)
+})
+
 test('cost totals both sides in dollars', () => {
   const c = cost(
     [

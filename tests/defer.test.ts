@@ -100,15 +100,15 @@ test('with the list sent but no ToolSearch to load from it, nothing is deferred'
   const b = request('env')
   b.tools = b.tools.filter((t) => t.name !== 'ToolSearch')
   const before = structuredClone(b)
-  assert.equal(forceDefer(b, [{ name: '*', action: 'defer' }], CLAUDE), 0)
+  assert.equal(forceDefer(b, [{ name: '*', action: 'defer' }], CLAUDE).size, 0)
   assert.deepEqual(b, before)
 })
 
 test('Responses defers selected tools and adds the backend\'s tool search without a Claude system message; exec and wait never are', () => {
   const b = { tools: [{ name: 'functions.exec' }, { name: 'functions.wait' }, { name: 'clock.sleep' }, { name: 'collaboration.spawn_agent' }] }
   assert.deepEqual(offerable(b, CODEX), ['clock.sleep', 'collaboration.spawn_agent'])
-  const bytes = forceDefer(b, [{ name: '*', action: 'defer' }], CODEX, RESPONSES.searchTool)
-  assert.equal(bytes, JSON.stringify({ name: 'clock.sleep' }).length + JSON.stringify({ name: 'collaboration.spawn_agent' }).length)
+  const sizes = forceDefer(b, [{ name: '*', action: 'defer' }], CODEX, RESPONSES.searchTool)
+  assert.deepEqual([...sizes], [['clock.sleep', JSON.stringify({ name: 'clock.sleep' }).length], ['collaboration.spawn_agent', JSON.stringify({ name: 'collaboration.spawn_agent' }).length]])
   assert.deepEqual(b.tools, [
     { name: 'functions.exec' },
     { name: 'functions.wait' },
@@ -121,6 +121,6 @@ test('Responses defers selected tools and adds the backend\'s tool search withou
 test('Responses defers nothing when the client sends a tool search of its own, which finds only its own deferred tools', () => {
   const search = { type: 'tool_search', execution: 'client' }
   const b = { tools: [{ name: 'clock.sleep' }, search] }
-  assert.equal(forceDefer(b, [{ name: '*', action: 'defer' }], CODEX, RESPONSES.searchTool), 0)
+  assert.equal(forceDefer(b, [{ name: '*', action: 'defer' }], CODEX, RESPONSES.searchTool).size, 0)
   assert.deepEqual(b.tools, [{ name: 'clock.sleep' }, search])
 })
