@@ -332,9 +332,9 @@ export const paramsOf = (wire: Record<string, unknown>): Record<string, unknown>
   Object.fromEntries(Object.entries(wire).filter(([k]) => !NOT_PARAMS.has(k)))
 
 // What proxy.log says of an API's error answer: its type, code and the
-// parameter it names, as Anthropic's and OpenAI's error bodies give them, and
-// its length, never its message, which can quote the request. The whole body
-// is in the step events, with them logged.
+// parameter it names, as Anthropic's and OpenAI's error bodies give them, its
+// length, and its message with what it quotes left out, as a message can quote
+// the request. The whole body is in the step events, with them logged.
 export function errorShape(text: string): string {
   let e: Record<string, unknown> | undefined
   try {
@@ -342,5 +342,10 @@ export function errorShape(text: string): string {
     e = typeof o?.error === 'object' && o.error ? o.error : undefined
   } catch {}
   const parts = e ? (['type', 'code', 'param'] as const).flatMap((k) => (typeof e[k] === 'string' || typeof e[k] === 'number' ? [`${k} ${e[k]}`] : [])) : []
-  return [...parts, `${text.length} chars`].join(', ')
+  const shape = [...parts, `${text.length} chars`].join(', ')
+  return typeof e?.message === 'string' ? `${shape}: ${unquoted(e.message).slice(0, 300)}` : shape
 }
+
+// A message with its quotes, double or single, emptied: "…". A single quote
+// after a letter is an apostrophe, as in "doesn't", not a quote.
+const unquoted = (s: string): string => s.replace(/"(?:[^"\\]|\\.)*"|(?<![\p{L}\d])'[^']*'/gu, (q) => `${q[0]}…${q[0]}`)

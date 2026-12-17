@@ -120,11 +120,11 @@ test('received is logged as a change from the line before and read back whole', 
   assert.deepEqual(receivedOf(lines), [['a', 'b'], ['a', 'b', 'c'], ['a', 'b', 'd', 'e']])
 })
 
-test("an error answer is described by its shape, never its message", () => {
-  const anthropic = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'messages.3: "secret prompt" is bad' } })
+test("an error answer is described by its shape and its message, never what it quotes", () => {
+  const anthropic = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'messages.3: "secret \\"prompt\\"" isn\'t `text`' } })
   const openai = JSON.stringify({ error: { type: 'invalid_request_error', code: 'string_above_max_length', param: 'input[3].content', message: "Invalid 'secret prompt'" } })
-  assert.equal(errorShape(anthropic), `type invalid_request_error, ${anthropic.length} chars`)
-  assert.equal(errorShape(openai), `type invalid_request_error, code string_above_max_length, param input[3].content, ${openai.length} chars`)
+  assert.equal(errorShape(anthropic), `type invalid_request_error, ${anthropic.length} chars: messages.3: "…" isn't \`text\``)
+  assert.equal(errorShape(openai), `type invalid_request_error, code string_above_max_length, param input[3].content, ${openai.length} chars: Invalid '…'`)
   // A body that isn't JSON, as a gateway's HTML page or an echo of the request.
   assert.equal(errorShape('<html>secret prompt</html>'), '26 chars')
   for (const s of [anthropic, openai]) assert.doesNotMatch(errorShape(s), /secret/)

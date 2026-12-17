@@ -1341,6 +1341,9 @@ fork that recorded is in the step events alone.
 These lines hold no conversation content: a failure gives only the error's
 name, code, status and the code location it was thrown at, since an upstream's
 error body or a parser's message can quote what it was sent.
+An upstream's error answer, as when a shaved request is refused, is logged
+by its type, code, parameter and length, and its message with what it
+quotes emptied (`"…"`), so the refusal can be told apart with logging off.
 
 Scripts:
 
