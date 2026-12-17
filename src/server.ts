@@ -354,6 +354,11 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   const compactAt = ac ? ac.at : model.compaction?.at
   const entries = Object.fromEntries(Object.entries(s?.entries ?? {}).filter(([, t]) => now - t <= lifetimeMs(model.ttl, ttlMs)))
   const live = new Set(Object.keys(entries))
+  // The messages as the client sent them, for the log: forceDefer and
+  // shaveSkills give a message new content in place (memo.ts), and msgs is
+  // body.messages. Contents are never changed in place, so copying each
+  // message keeps them.
+  const asReceived = a['log-step-events'] ? msgs.map((m) => ({ ...m })) : msgs
   // What it takes out of the base: deferred tools, and skills off the list.
   const toolRules = toolRulesOf(policy, h?.name)
   const dropped = h && toolRules ? dropTools(body, toolRules, h.alwaysLoaded) : 0
@@ -603,8 +608,8 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
     const predictedCachedChars = predicted.chars
     // The messages as the client sent them, when they went up changed, so
     // what was taken (a newest answer's thinking, say) can be rebuilt.
-    const changed = msgs.length !== body.messages.length || msgs.some((m, i) => JSON.stringify(m) !== JSON.stringify(body.messages[i]))
-    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, ...((e) => e && { modelEntry: writePolicy(p.logDir, e) })(recorded(body.model).modelEntry), protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, ...(described.ttl && { ttl: described.ttl }), trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, msgs, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
+    const changed = asReceived.length !== body.messages.length || asReceived.some((m, i) => JSON.stringify(m) !== JSON.stringify(body.messages[i]))
+    p.logLine = { event: 'request', time, version, policy: writePolicy(p.logDir, policy), model: body.model, provider: body.provider, ...((e) => e && { modelEntry: writePolicy(p.logDir, e) })(recorded(body.model).modelEntry), protocol: proto.name, params, ...(records && { summaries: records }), predictedCachedChars, ...(predicted.unmarked !== undefined && { predictedUnmarkedChars: predicted.unmarked }), breakpoints: pos.filter((q) => q.breakpoint).length, ...(described.ttl && { ttl: described.ttl }), trimmedEnd: trimmed, id: requestId, turns: turns.map((t) => t.id), ...(ids && { headIds: ids.head }), messages: writeMessages(p.logDir, body.messages, conv.kinds, ids?.of), ...(changed && { received: writeMessages(p.logDir, asReceived, conv.kinds).map((q) => q.hash) }), ...writeDefs(p.logDir, body as Parameters<typeof writeDefs>[1]) }
   }
   return p
 }
