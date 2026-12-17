@@ -75,6 +75,15 @@ async function proxy(up: string, args: string[] = []): Promise<Proxy> {
   return { url, policy, child, err: () => err }
 }
 
+// Stops the proxy and waits for it to exit, so nothing writes to its
+// directory as it's removed.
+async function stop(p: Proxy): Promise<void> {
+  if (p.child.exitCode !== null || p.child.signalCode !== null) return
+  const exited = new Promise((ok) => p.child.once('exit', ok))
+  p.child.kill()
+  await exited
+}
+
 const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }] })
 
@@ -143,9 +152,9 @@ async function scenario(prompts: string[], search = false) {
     const replies = await converse(p, prompts, search)
     return { replies, picked: stubbed(p.policy), sent: listSent(up), tools: up.bodies.at(-1).tools, policy: JSON.parse(readFileSync(p.policy, 'utf8')) }
   } finally {
-    p.child.kill()
-    rmSync(path.dirname(p.policy), { recursive: true, force: true })
     up.close()
+    await stop(p)
+    rmSync(path.dirname(p.policy), { recursive: true, force: true })
   }
 }
 
@@ -208,9 +217,9 @@ test('a request with no tools, sent as it came, is journaled without an error', 
     assert.equal(p.child.exitCode, null)
     assert.doesNotMatch(p.err(), /Error/)
   } finally {
-    p.child.kill()
-    rmSync(path.dirname(p.policy), { recursive: true, force: true })
     up.close()
+    await stop(p)
+    rmSync(path.dirname(p.policy), { recursive: true, force: true })
   }
 })
 
@@ -242,8 +251,8 @@ test('with logging, every request is logged with its params, refused or not, and
     assert.ok(forks.some((f) => f.status === 200 && f.inputTokens > 0 && f.params.max_tokens === 16 && f.params.stream === false))
     assert.ok(forks.some((f) => f.status === 500 && f.error.includes('refused') && f.params.stream === false))
   } finally {
-    p.child.kill()
-    rmSync(dir, { recursive: true, force: true })
     up.close()
+    await stop(p)
+    rmSync(dir, { recursive: true, force: true })
   }
 })

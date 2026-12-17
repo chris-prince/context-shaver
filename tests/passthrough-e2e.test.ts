@@ -15,6 +15,10 @@ import path from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 
 const ROOT = path.join(import.meta.dirname, '..')
+// These proxies send no gateway headers, whatever the shell running the tests
+// sets: with them, a passthrough proxy keeps each session's request IDs in
+// state.
+delete process.env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX
 
 type Got = { body: Buffer; headers: IncomingHttpHeaders }
 async function upstream() {

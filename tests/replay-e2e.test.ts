@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -136,7 +137,13 @@ test('the replay rebuilds a logged conversation and reprices it consistently', a
     // src/ had uncommitted changes.
     for (const l of sent) assert.match(l.version, /^[0-9a-f]{8}(\+uncommitted)?$/)
   } finally {
-    child.kill()
+    // The proxy is stopped and has exited before its directory is removed,
+    // so nothing writes to it meanwhile.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill()
+      await exited
+    }
     up.close()
     rmSync(dir, { recursive: true, force: true })
   }

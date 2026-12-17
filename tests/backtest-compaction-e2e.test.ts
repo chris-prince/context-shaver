@@ -9,6 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -122,7 +123,13 @@ test('the horizon backtest compacts each horizon past the limit, and not with --
     const first = on.compacted[NONE][0]
     assert.deepEqual(on.tokens[NONE].slice(0, first + 1), off.tokens[NONE].slice(0, first + 1))
   } finally {
-    child.kill()
+    // The proxy is stopped and has exited before its directory is removed,
+    // so nothing writes to it meanwhile.
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit')
+      child.kill()
+      await exited
+    }
     up.close()
     rmSync(dir, { recursive: true, force: true })
   }

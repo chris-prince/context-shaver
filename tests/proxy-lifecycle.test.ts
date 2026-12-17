@@ -8,6 +8,9 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as pause } from 'node:timers/promises'
 
 const ROOT = path.join(import.meta.dirname, '..')
+// These proxies send no gateway headers, whatever the shell running the tests
+// sets: with them, a proxy exits on SIGTERM with code 143, not by the signal.
+delete process.env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX
 
 type Event = {
   time: string, run: string, event: string, pid: number, port: number,
