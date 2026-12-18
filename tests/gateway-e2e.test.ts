@@ -59,11 +59,11 @@ async function upstream() {
   return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, got, close: () => server.close() }
 }
 
-function start(up: string, dir: string, policy: string, mode: string, prefix?: string): { child: ChildProcess; url: Promise<string> } {
+function start(up: string, dir: string, policy: string, mode: string, prefix?: string, flags: string[] = []): { child: ChildProcess; url: Promise<string> } {
   const env: NodeJS.ProcessEnv = { ...process.env, SHAVER_MODE: mode }
   if (prefix) env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX = prefix
   else delete env.SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX
-  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy], { stdio: ['ignore', 'ignore', 'pipe'], env })
+  const child = spawn(process.execPath, [path.join(ROOT, 'src/server.ts'), '--port', '0', '--upstream', up, '--dir', dir, '--no-price-feed', '--policy', policy, ...flags], { stdio: ['ignore', 'ignore', 'pipe'], env })
   let err = ''
   const url = new Promise<string>((ok) => child.stderr!.on('data', (c) => {
     err += c
@@ -95,12 +95,12 @@ const named = (g: Got) => g.headers[`${H}-request-id`]
 const listPrice = (model: string) => spent(model, undefined, USAGE).toFixed(8)
 
 type Send = (last: string, h: Record<string, string>, model?: string, start?: string) => Promise<Response>
-async function withProxy(mode: string, prefix: string | undefined, run: (send: Send, got: Got[], policy: string, url: string) => Promise<void>) {
+async function withProxy(mode: string, prefix: string | undefined, run: (send: Send, got: Got[], policy: string, url: string) => Promise<void>, flags: string[] = []) {
   const up = await upstream()
   const dir = mkdtempSync(path.join(tmpdir(), 'gateway-e2e-'))
   const policy = path.join(dir, 'policy.json')
   copyFileSync(path.join(ROOT, 'policy.stock.json'), policy)
-  const p = start(up.url, dir, policy, mode, prefix)
+  const p = start(up.url, dir, policy, mode, prefix, flags)
   try {
     const url = await p.url
     const send: Send = async (last, h, model, start) => {
@@ -168,6 +168,17 @@ test("a session's next send carries each response's report, once, naming its mod
     assert.equal(carrier(tries[1]), carrier(tries[0]))
     assert.equal(named(tries[1]), carrier(tries[0]))
   })
+})
+
+test('the policy hash is of the logging in effect, so a flag that overrides the policy changes it', async () => {
+  await withProxy('', H, async (send, got, policy) => {
+    await send('first', SESSION)
+    await send('second', SESSION, undefined, 'another start')
+    const [second] = sentWith(got, 'second')
+    assert.equal(loadPolicy(policy)!.log_step_events, false)
+    assert.equal(second.headers[`${H}-policy-hash`], policyHash({ ...loadPolicy(policy)!, log_step_events: true }))
+    assert.notEqual(second.headers[`${H}-policy-hash`], policyHash(loadPolicy(policy)!))
+  }, ['--log-step-events'])
 })
 
 test("passthrough reports as shaving does, a response late, with no amounts; its body goes as it came", async () => {

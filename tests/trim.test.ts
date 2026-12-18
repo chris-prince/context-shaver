@@ -122,7 +122,7 @@ test('a rule is due once its unit is completed, past the wait', () => {
 })
 
 test('a policy file is checked', () => {
-  assert.deepEqual(Object.keys(policy), ['conversation_shaver_rules', 'tool_shaver_rules', 'skill_shaver_rules'])
+  assert.deepEqual(Object.keys(policy), ['conversation_shaver_rules', 'tool_shaver_rules', 'skill_shaver_rules', 'log_step_events'])
   assert.deepEqual(Object.keys(committed), ['file_read_calls', 'file_edit_calls', 'shell_calls', 'web_calls', 'skill_calls', 'tool_search_calls', 'other_tool_calls', 'reasoning', 'user_and_assistant_text'])
   // Each bad part beside a complete policy's, so it alone is refused.
   const parts = (v: object) => ({ conversation_shaver_rules: Array.isArray(v) ? v : full(v) })
@@ -344,6 +344,7 @@ test('policy layers merge objects key by key at any depth, and a list replaces t
     conversation_shaver_rules: { ...Object.fromEntries(Object.keys(c).map((k) => [k, 'stock'])), shell_calls: 'local', reasoning: 'org' },
     tool_shaver_rules: { claude: 'local', codex: 'org' },
     skill_shaver_rules: 'stock',
+    log_step_events: 'stock',
     before_autocompact_rules: 'org',
   })
 })
@@ -359,7 +360,8 @@ test('shaver policy marks each list line with the layer it came from', () => {
   assert.ok(lines.includes('[S]       { "action": "drop", "eligible_after": "4 requests" },'))
   assert.ok(lines.includes('[L]   "skill_shaver_rules": ['))
   assert.ok(lines.includes('[L]     { "name": "b", "action": "drop" }'))
-  assert.ok(lines.includes('[L]   ]'))
+  assert.ok(lines.includes('[L]   ],'))
+  assert.ok(lines.includes('[S]   "log_step_events": false'))
   assert.ok(lines.includes('      "conversation_shaver_rules": {'))
   assert.equal(lines[0], '    {')
 })

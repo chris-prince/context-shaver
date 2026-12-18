@@ -66,7 +66,7 @@ export function noteRulesFor(p: PartRules, category: Category): Rule[] | undefin
 // if that saves at least `if_saves_at_least` (server.ts, prepare); with [] or
 // none, never.
 export type BeforeAutocompactRule = { action: 'trim'; eligible_within: string; if_saves_at_least: string }
-export type Policy = { conversation_shaver_rules?: PartRules; tool_shaver_rules?: Record<string, ToolRule[]>; skill_shaver_rules?: SkillRule[]; before_autocompact_rules?: BeforeAutocompactRule[] }
+export type Policy = { conversation_shaver_rules?: PartRules; tool_shaver_rules?: Record<string, ToolRule[]>; skill_shaver_rules?: SkillRule[]; before_autocompact_rules?: BeforeAutocompactRule[]; log_step_events?: boolean }
 
 const TOKENS = /^(\d+) tokens?$/
 const tokensOf = (v: unknown) => {
@@ -144,6 +144,8 @@ export function parsePolicy(v: unknown, partial = false): Policy {
       for (const r of value)
         if (!isObject(r) || r.action !== 'trim' || Object.keys(r).length !== 3 || !tokensOf(r.eligible_within) || !tokensOf(r.if_saves_at_least))
           throw new Error(`policy: bad ${key} rule ${JSON.stringify(r)}; it's { "action": "trim", "eligible_within": "N tokens", "if_saves_at_least": "N tokens" }`)
+    } else if (key === 'log_step_events') {
+      if (typeof value !== 'boolean') throw new Error('policy: log_step_events is not true or false')
     } else throw new Error(`policy: unknown key ${key}`)
   }
   if (!partial && !('conversation_shaver_rules' in v)) throw new Error('policy: conversation_shaver_rules is missing')
@@ -232,8 +234,9 @@ export const mergedPolicy = (below: unknown, above: unknown): unknown => over({ 
 // What `full` sets that `below` doesn't give it, or none if nothing: the
 // layer that, over `below`, makes `full`. A key `full` leaves out is none (a
 // whole policy's lists left out were none), so where `below` gives one it's
-// [] here.
-const emptyOf = (v: unknown): unknown => (isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptyOf(x)])) : [])
+// [] here. A setting left out, such as log_step_events, which no whole policy
+// had, is `below`'s.
+const emptyOf = (v: unknown): unknown => (isObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, emptyOf(x)])) : Array.isArray(v) ? [] : v)
 function differenceOf(full: unknown, below: unknown): unknown {
   if (!isObject(full) || !isObject(below)) return isDeepStrictEqual(full, below) ? undefined : full
   const out: Record<string, unknown> = {}

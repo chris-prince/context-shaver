@@ -9,8 +9,10 @@
 # up. With --stop, only stops it. With --update, fast-forwards this repo to its
 # upstream first, and restarts the proxy if it then runs another commit. With
 # --log, the proxy it starts logs every request under proxy-data/logs/; with
-# --no-log, it doesn't. With neither, a proxy that replaces a running one keeps
-# that one's logging. With --when-idle, a proxy being stopped drains first: it
+# --no-log, it doesn't. With neither, the policy's log_step_events decides,
+# except that a proxy that replaces a running one started with --log or
+# --no-log is given the same. To go back to the policy, --stop, then start it
+# with neither. With --when-idle, a proxy being stopped drains first: it
 # turns new requests away to be retried (503), finishes the replies and
 # summary forks it has, and exits, then the new one starts; one still busy
 # after 2 minutes is stopped anyway. --when-idle alone also restarts a proxy
@@ -28,7 +30,7 @@ for arg; do
     --restart | --stop | --update) action=$arg ;;
     --when-idle) idle=1 ;;
     --log) log=(--log-step-events) logset=1 ;;
-    --no-log) log=() logset=1 ;;
+    --no-log) log=(--no-log-step-events) logset=1 ;;
     *) echo "usage: run-proxy [--restart | --stop | --update] [--when-idle] [--log | --no-log]" >&2; exit 2 ;;
   esac
 done
@@ -96,8 +98,21 @@ if [[ -z $action ]] && up; then
     fi
   fi
 fi
-# A proxy that replaces a running one keeps its logging unless told otherwise.
-[[ -n $action && -z $logset && $(sed -n 's/^logging: //p' <<<"$info") == on ]] && log=(--log-step-events)
+# A proxy that replaces a running one keeps its logging flag unless told
+# otherwise; one whose logging the policy set is given none, and follows the
+# policy too.
+# BACKCOMPAT(2026-12-17)
+#   Before: a running proxy reported its logging as "on" or "off" alone, as
+#   only the flag set it.
+#   Shim: a bare "on" is carried as --log, as before.
+#   Remove when: upgrading from before 2026-12-17 is no longer supported.
+#   Only a proxy still running from before then reports a bare "on" or "off".
+if [[ -n $action && -z $logset ]]; then
+  case $(sed -n 's/^logging: //p' <<<"$info") in
+    'on (flag)' | on) log=(--log-step-events) ;;
+    'off (flag)') log=(--no-log-step-events) ;;
+  esac
+fi
 if [[ -n $action ]] && up; then
   # BACKCOMPAT(2026-11-25)
   #   Before: a running proxy couldn't drain.

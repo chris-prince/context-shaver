@@ -66,7 +66,9 @@ const { values: a } = parseArgs({
     upstream: { type: 'string', default: 'https://api.anthropic.com' },
     dir: { type: 'string', default: path.resolve(import.meta.dirname, '..', 'proxy-data') },
     policy: { type: 'string', default: repoPolicy },
-    'log-step-events': { type: 'boolean', default: false },
+    // Unset unless given: --log-step-events or --no-log-step-events overrides
+    // the policy's log_step_events (logStepEvents, below).
+    'log-step-events': { type: 'boolean' },
     'cache-ttl-seconds': { type: 'string', default: '3600' },
     // --no-price-feed stops checking LiteLLM's prices; a models.remote.json
     // already written stays in use until it's deleted.
@@ -77,7 +79,7 @@ const { values: a } = parseArgs({
 // SHAVER_MODE=passthrough sends every request on as it came and its answer
 // back as it came (relay): to measure the unshaved path, such as a benchmark's
 // baseline, with exact counts. The policy file and the proxy's state are
-// neither read nor written; with --log-step-events each request is logged.
+// neither read nor written, so only --log-step-events logs each request.
 // Any other value is refused, so a typo can't shave a run meant not to be.
 const mode = process.env.SHAVER_MODE ?? ''
 if (mode && mode !== 'passthrough') {
@@ -103,6 +105,12 @@ if (modelsUnread()) console.error(`shaver: ${modelsUnread()}`)
 const loaded = passthrough ? undefined : layered ? read?.policy : loadPolicy(a.policy)
 if (!loaded && !passthrough) console.error(`shaver: no policy at ${a.policy}, so requests pass through untrimmed`)
 const policy = loaded ?? {}
+// Whether each request is logged (log.ts): the flag if given, else the
+// policy's log_step_events, else off; and which decided, for bin/run-proxy to
+// carry a flag, and only a flag, to the proxy that replaces this one.
+const logFlag = a['log-step-events']
+const logStepEvents = logFlag ?? policy.log_step_events ?? false
+const logFrom = logFlag === undefined ? 'policy' : 'flag'
 const conversationRules = policy.conversation_shaver_rules ?? {}
 const { summary: summaryAt, memoir: memoirAt } = textRules(policy)
 const ttlMs = Number(a['cache-ttl-seconds']) * 1000
@@ -141,8 +149,9 @@ if (headerPrefix && !validPrefix(headerPrefix)) {
   console.error(`shaver: SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX is "${headerPrefix}", which can't start a header name; use letters, digits and hyphens`)
   process.exit(1)
 }
-// The policy's hash, as the gateway header and `shaver info` give it.
-const policyId = passthrough ? 'passthrough' : loaded ? policyHash(loaded) : 'none'
+// The policy's hash, as the gateway header and `shaver info` give it: of the
+// policy in effect, so with log_step_events as a flag set it.
+const policyId = passthrough ? 'passthrough' : loaded ? policyHash({ ...loaded, log_step_events: logStepEvents }) : 'none'
 const unreported = headerPrefix ? new Unreported(headerPrefix, version, policyId) : undefined
 if (unreported) {
   const file = path.join(stateDir, 'unreported.json')
@@ -358,7 +367,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   // shaveSkills give a message new content in place (memo.ts), and msgs is
   // body.messages. Contents are never changed in place, so copying each
   // message keeps them.
-  const asReceived = a['log-step-events'] ? msgs.map((m) => ({ ...m })) : msgs
+  const asReceived = logStepEvents ? msgs.map((m) => ({ ...m })) : msgs
   // What it takes out of the base: deferred tools, and skills off the list.
   const toolRules = toolRulesOf(policy, h?.name)
   const dropped = h && toolRules ? dropTools(body, toolRules, h.alwaysLoaded) : 0
@@ -579,7 +588,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
       }
     : undefined
   const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
-  if (a['log-step-events']) {
+  if (logStepEvents) {
     p.logDir = path.join(logRoot, key)
     if (forced) writeLine(p.logDir, { event: 'autocompact-trim', time, at, beforeTokens: forced.before, afterTokens: forced.after, requests: clock.requests, turns: clock.turns })
     // A forced trim not sent: even in full it would save too little.
@@ -904,9 +913,10 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return void res.end('draining\n')
   }
   // bin/run-proxy asks this to tell whether the proxy on its port runs from its
-  // repo (one from elsewhere is restarted, keeping logging) and from its commit.
+  // repo (one from elsewhere is restarted, keeping a logging flag) and from its
+  // commit; logging is "on" or "off", then whether a flag or the policy set it.
   if (req.method === 'GET' && url === '/shaver/procinfo' && req.headers['x-shaver'] === 'procinfo') {
-    return void res.end(`shaver repo: ${path.resolve(import.meta.dirname, '..')}\nshaver commit: ${commit}\nshaver logging: ${a['log-step-events'] ? 'on' : 'off'}\nshaver drains: yes\n`)
+    return void res.end(`shaver repo: ${path.resolve(import.meta.dirname, '..')}\nshaver commit: ${commit}\nshaver logging: ${logStepEvents ? 'on' : 'off'} (${logFrom})\nshaver drains: yes\n`)
   }
   // A WebSocket a client tries first (Codex's and OpenCode's OpenAI providers)
   // is refused with 426, which sends it straight to HTTP: Codex retried a
@@ -1085,7 +1095,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   // A request the API refused is logged with what it asked for and the
   // API's answer, whether or not it's sent again.
   const failed = (status: number, text: string, more?: Record<string, unknown>) =>
-    a['log-step-events'] && served && writeLine(path.join(logRoot, bareKey()), { event: 'failed', time: new Date(arrived).toISOString(), model: c?.body.model ?? 'unknown', provider: c?.body.provider, protocol: proto.name, params, status, error: text.slice(0, 2000), ...more })
+    logStepEvents && served && writeLine(path.join(logRoot, bareKey()), { event: 'failed', time: new Date(arrived).toISOString(), model: c?.body.model ?? 'unknown', provider: c?.body.provider, protocol: proto.name, params, status, error: text.slice(0, 2000), ...more })
   if ((p || raw !== original) && up.status === 400) {
     let text = await up.text()
     let shape = shapeOf(p)
@@ -1192,7 +1202,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
       const was = currentOf(counted).cost
       // A request sent as the client sent it, not as the proxy prepared it,
       // is logged with its messages whole.
-      const whole = (event: string): WholeLog | undefined => (a['log-step-events'] && body ? { dir: path.join(logRoot, bareKey()), event, side: body, named: h?.conventions.kinds, protocol: proto.name, params, headers: logged, more: asked } : undefined)
+      const whole = (event: string): WholeLog | undefined => (logStepEvents && body ? { dir: path.join(logRoot, bareKey()), event, side: body, named: h?.conventions.kinds, protocol: proto.name, params, headers: logged, more: asked } : undefined)
       if (p && !cut) answered(p, usage, upstream + url, headers)
       else if (resent && !cut) {
         const w = whole('resent')
@@ -1205,7 +1215,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const provider = q ? q.provider : body?.provider
         const model = q?.model ?? body?.model ?? 'unknown'
         const b: BareLine = { time: q?.sent.time ?? new Date(arrived).toISOString(), model, ...(provider && { provider }), ...(u && { modelEntry: recorded(model).modelEntry, usage: u }), why: cut ? 'cut off' : why }
-        const log = !a['log-step-events'] ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
+        const log = !logStepEvents ? undefined : q ? q.logLine && { dir: q.logDir!, line: q.logLine } : whole('side')
         answeredBare(bareKey(), b, log)
       }
       if (state) unreported?.accrue(session, model, state, was, currentOf(counted).cost, sent)
@@ -1287,7 +1297,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
     if (done) return
     done = true
     if (ours) unreported?.refused(ours.session, ours.model, policyId, ours.req)
-    if (!served || !a['log-step-events']) return
+    if (!served || !logStepEvents) return
     try {
       const more = fields()
       const wire = JSON.parse(read.toString('utf8'))
@@ -1547,7 +1557,7 @@ async function forked(p: Pick<Prepared, 'key' | 'proto' | 'model' | 'provider'>,
   const { id } = idsOf(p.key, [])
   const req = reqId(p.key, id)
   const log = (fields: Record<string, unknown>) =>
-    a['log-step-events'] && writeLine(path.join(logRoot, p.key), { event: 'fork', kind, id, time, model: p.model, provider: p.provider, protocol: p.proto.name, params: paramsOf(body), ...fields })
+    logStepEvents && writeLine(path.join(logRoot, p.key), { event: 'fork', kind, id, time, model: p.model, provider: p.provider, protocol: p.proto.name, params: paramsOf(body), ...fields })
   let r: Response
   try {
     r = await (p.proto.name === 'messages' ? fetchBound : fetch)(target, { method: 'POST', headers: { ...headers, ...unreported?.carrier(req), accept: body.stream ? 'text/event-stream' : 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(300_000) })
@@ -1618,7 +1628,7 @@ function noteBreak(key: string, chain: readonly Summary[], b: { index: number; f
   breaks.set(key, seen)
   const s = chain[b.index]
   console.error(`shaver: summary records for ${key}: ${chain.length - b.index} of ${chain.length} no longer fit, from record ${b.index + 1}, which ends before [${s.endsBefore}]: that turn's prompt ${b.found ? 'changed' : 'is gone'}`)
-  if (a['log-step-events']) writeLine(path.join(logRoot, key), { event: 'summary-dropped', time: new Date().toISOString(), index: b.index, dropped: chain.length - b.index, records: chain.length, endsBefore: s.endsBefore, stored: s.prompt, found: b.found ?? null })
+  if (logStepEvents) writeLine(path.join(logRoot, key), { event: 'summary-dropped', time: new Date().toISOString(), index: b.index, dropped: chain.length - b.index, records: chain.length, endsBefore: s.endsBefore, stored: s.prompt, found: b.found ?? null })
 }
 
 // Sends a summary fork of an answered request for a record of its turns
@@ -1957,7 +1967,7 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   process.exit(1)
 }).listen(requestedPort, '127.0.0.1', () => {
   const port = (server.address() as AddressInfo).port
-  logProxyLifecycle('ready', { pid: process.pid, port, version })
+  logProxyLifecycle('ready', { pid: process.pid, port, version, logging: logStepEvents, logging_from: logFrom })
   console.error(`shaver: version ${version}, listening on http://127.0.0.1:${port}, forwarding to ${a.upstream}${passthrough ? ', passing every request through unmodified (SHAVER_MODE=passthrough)' : `${dropUnbound.on ? ', dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=1)' : dropUnbound.never ? ', never dropping unbound thinking (SHAVER_DROP_UNBOUND_THINKING=0)' : ''}${codexBreakpoints ? '' : ', no explicit breakpoints on Codex (SHAVER_CODEX_BREAKPOINTS=0)'}`}${headerPrefix ? `, sending gateway headers ${headerPrefix}-* (SHAVER_SEND_HTTP_HEADERS_WITH_PREFIX)` : ''}`)
 })
 

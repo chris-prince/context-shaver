@@ -12,8 +12,7 @@ bin/claude-via-shaver [claude args ...]
 then runs `claude` with `ANTHROPIC_BASE_URL` pointing at
 it. The proxy is left running for later sessions, with its output in
 `proxy-data/proxy.log`. It starts the proxy with the repo's `policy.local.json` (see
-[Policy](#policy)), and with logging off; to log (see [Logs](#logs)), start the
-proxy first with `bin/run-proxy --log`. It also sets `ENABLE_TOOL_SEARCH=true`
+[Policy](#policy)), logging as its `log_step_events` says (see [Logs](#logs)). It also sets `ENABLE_TOOL_SEARCH=true`
 where it isn't set: Claude Code turns its tool search off when the base URL
 isn't Anthropic's, and every tool's definition then goes on every request
 (about 26k more tokens). A value already set is kept, so Claude Code searches
@@ -67,7 +66,9 @@ bin/run-proxy --restart
 ```
 
 Sessions running through it carry on with their next request. The new proxy
-keeps the old one's logging; pass `--log` or `--no-log` to choose. To stop it,
+keeps the old one's `--log` or `--no-log`, if it was started with one; pass
+either to choose. To drop one and go back to the policy's `log_step_events`,
+run `bin/run-proxy --stop`, then `bin/run-proxy`. To stop it,
 run `bin/run-proxy --stop`. `bin/run-proxy --update` fast-forwards the repo to
 its upstream (fetch, then `merge --ff-only`, so no `pull.*` setting applies)
 and restarts the proxy the same way, but only if the proxy then runs a
@@ -76,7 +77,7 @@ has diverged, it stops with git's error and leaves the proxy running.
 
 `bin/run-proxy`, and so each wrapper, asks a proxy already on the port which
 repo and commit it runs from. One from another repo is restarted from this one,
-keeping its logging in the same way. One from this repo at another commit (a
+keeping its logging flag in the same way. One from this repo at another commit (a
 pull without `--update`, say) is left running, since a restart would cut off a
 reply another session is streaming, with a notice to run `--restart` or
 `--update`. Uncommitted edits don't count.
@@ -118,7 +119,8 @@ step events have the whole body.
 own, so a launcher cleaning up its process group doesn't take it down. Each
 run's start, readiness (with version), stop or drain asked, and exit (its code
 or signal, even SIGKILL) go to `proxy-data/proxy-lifecycle.jsonl` under a run
-ID, with request logging on or off; process metadata only. A run with no exit
+ID, with request logging on or off, and its readiness with whether a flag or
+the policy set that; process metadata only. A run with no exit
 line lost its watcher too. The watcher doesn't restart the proxy.
 
 The port is 18787, or `SHAVER_PORT` if set; `bin/run-proxy`, every wrapper and
@@ -187,7 +189,7 @@ reported as that, with no registries offered.
 | `--upstream` | `https://api.anthropic.com` | For requests that don't name one ([below](#when-the-model-is-already-proxied)) |
 | `--dir` | the repo's `proxy-data/` | Where `state/` and `logs/` go |
 | `--policy` | the repo's policy files | The policy file to use, taken whole (format documented below). If not specified, the repo's `policy.local.json` over `policy.org.json` over `policy.stock.json` (see [Policy](#policy)) |
-| `--log-step-events` | off | Write the log (below) |
+| `--log-step-events`, `--no-log-step-events` | the policy's `log_step_events` | Write the log ([below](#logs)), or don't, whatever the policy says |
 | `--no-price-feed` | (the feed is on) | Don't check LiteLLM's prices ([below](#the-price-feed)); a `models.remote.json` already written stays in use until it's deleted |
 | `--cache-ttl-seconds` | `3600` | The longest cache TTL; a request's breakpoints or its model can make it shorter. Lower it only to test the cold path |
 
@@ -199,7 +201,8 @@ frozen or warned of, and `shaver` commands go to the API unanswered. The policy
 file is neither read nor written, nor is `state/`, unless gateway headers are
 asked for: then each request is read before it's sent, for its session and
 model, and the report queue and each conversation's request IDs are kept in
-`state/` as when shaving. With `--log-step-events`, each request the API
+`state/` as when shaving. As no policy is read, only `--log-step-events`
+turns the log on here. With it, each request the API
 answers or refuses is logged as a `passthrough` line: its messages whole,
 with its usage, or the API's error, and its internal `id` when it has one.
 Any other value of `SHAVER_MODE` stops the proxy at start. `bin/run-proxy
@@ -828,7 +831,7 @@ without all of `input`, `output` and `read`. The proxy reads the files when it
 starts; restart it after editing.
 
 Each request records the model entry it was priced on, in its journal and
-with `--log-step-events` in its request line (`modelEntry`), so `shaver info`
+with logging on in its request line (`modelEntry`), so `shaver info`
 and the backtest don't reprice old requests when a file changes.
 
 ### The price feed
@@ -1256,7 +1259,14 @@ was rejected or was salvaged, why (for a salvage, its stop reason), and when.
 
 ## Logs
 
-With `--log-step-events` (which `bin/run-proxy --log` passes), logs go to
+Logging is on when the policy's `log_step_events` is `true` (top level; the
+stock policy has `false`, and it's off without one), unless the proxy was
+started with `--no-log-step-events`; `--log-step-events` turns it on whatever
+the policy says. `bin/run-proxy --log` and `--no-log` pass these. An org can
+set it in `policy.org.json`, and a user override it in `policy.local.json` or
+with a flag; the setting in effect counts toward the `policy-hash`
+[gateway header](#gateway-headers), so a gateway can tell those users apart.
+It's read as the proxy starts, as the rest of the policy is. Logs go to
 `proxy-data/logs/<key>/`:
 
 - `step_events.jsonl`, with one line per event:
@@ -1555,7 +1565,8 @@ never another's. A report:
   joining it to the request it rides on, whose model may differ.
 - `policy-hash`: the state the response's request was sent in: the policy as
   parsed, keys sorted, without the skill and tool lists `shaver optimize`
-  writes (they're each user's own, so would make every hash a user's); `none`
+  writes (they're each user's own, so would make every hash a user's), with
+  `log_step_events` as in effect, a flag's included ([Logs](#logs)); `none`
   with no policy; or `frozen` for a request the policy didn't shave: sent as
   the last shape that worked, its conversation's shaving frozen after a
   refusal, or sent as it came after a refusal. So a gateway can count how

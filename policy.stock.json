@@ -39,5 +39,6 @@
   "tool_shaver_rules": {
     "claude": []
   },
-  "skill_shaver_rules": []
+  "skill_shaver_rules": [],
+  "log_step_events": false
 }
