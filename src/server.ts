@@ -23,6 +23,7 @@ import { errorShape, hash, kinds, LOG_DIR, paramsOf, withReceivedDelta, writeDef
 import { logProxyLifecycle } from './proxy-lifecycle.ts'
 import { blocks, callIdsOf, clockNow, clockOf, heldTo, isPrompt, type ApiMsg, type Clock, type Conventions } from './items.ts'
 import type { Canonical, Content, Counted, Protocol, UsageReader, Wire } from './protocol.ts'
+import { cutShort } from './protocol.ts'
 import { MESSAGES } from './messages.ts'
 import { drop as dropUnbound, dropAsked, fetchBound, UNBOUND } from './binding.ts'
 import { fetchMarked, marking, on as codexBreakpoints } from './breakpoints.ts'
@@ -1251,8 +1252,9 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     finish(true)
     throw err
   }
+  const short = cutShort(usage)
   if (held) {
-    finish(false)
+    finish(short)
     if (held.ended && warning && !res.destroyed) write(held.add(warning))
     const commands = turnEnd && waiting.get(turnEnd.key)
     if (turnEnd && held.ended && commands && !res.destroyed) {
@@ -1267,7 +1269,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   }
   // An answer that isn't streamed is complete only here; it is journaled
   // before its end goes out, as a stream's is above.
-  finish(false)
+  finish(short)
   res.end()
 }
 
@@ -1348,7 +1350,7 @@ async function relay(req: IncomingMessage, res: ServerResponse, received: Buffer
     finish(counts(true))
     throw err
   }
-  finish(counts(false))
+  finish(counts(cutShort(usage)))
   res.end()
 }
 

@@ -4,7 +4,7 @@ import { answeredMidTurn, closeHeld, commandOf, midTurnCommands, pendingCommand,
 import { PICK } from '../src/optimize.ts'
 import { CHAT } from '../src/chat.ts'
 import { MESSAGES } from '../src/messages.ts'
-import { wholeReply } from '../src/protocol.ts'
+import { cutShort, wholeReply } from '../src/protocol.ts'
 import { RESPONSES } from '../src/responses.ts'
 
 const user = (text: string) => ({ role: 'user', content: [{ type: 'text', text }] })
@@ -248,4 +248,19 @@ test('a stream passes through but for its close, held so blocks can go before it
   const calling = closeHeld(() => {})
   calling.push(Buffer.from(wire.replace('end_turn', 'tool_use')))
   assert.equal(calling.ended, false)
+})
+
+test('a stream that ends before its final event is cut short, but on Chat Completions, which has none', () => {
+  for (const p of [MESSAGES, CHAT, RESPONSES]) {
+    const r = p.replying('m', true, 100)
+    const whole = r.start + r.text('partial') + r.end('partial')
+    const short = whole.slice(0, whole.indexOf(r.text('partial')) + r.text('partial').length)
+    const read = (s: string) => {
+      const u = p.usageReader()
+      u.push(new TextEncoder().encode(s))
+      return cutShort(u)
+    }
+    assert.equal(read(whole), false, p.name)
+    assert.equal(read(short), p !== CHAT, p.name)
+  }
 })

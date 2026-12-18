@@ -1438,8 +1438,16 @@ Scripts:
   Code's titles), sent as it came and journaled with its session's main
   conversation; a request answered with no usage; or one cut off before
   its answer ended, whose state is left as it was, so its trim is decided
-  again with the next. A bare line counts as no request and costs the same
-  with or without the shaver, at its own model; with `--log`, a side
+  again with the next. A stream is cut off when its connection breaks, or
+  when it ends, however cleanly, before its final event (a hop between
+  the proxy and the API losing its own upstream, say): Messages'
+  `message_stop`, or Responses' `response.completed` or
+  `response.incomplete`. Chat Completions has no final event, only a closing
+  `data: [DONE]` a provider may leave out, so its streams are cut off only
+  when the connection breaks. Before 2026-12-18 a stream that ended early
+  was journaled as answered, with the output count of the stream's first
+  event, a placeholder of a few tokens. A bare line counts as no request
+  and costs the same with or without the shaver, at its own model; with `--log`, a side
   request is logged too. A line writes null for a field that has gone, so
   replay drops it (before 2026-10-24 it was left out, so replay kept the
   old value). The proxy counts each request answered that wrote no line,

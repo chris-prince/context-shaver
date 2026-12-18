@@ -31,7 +31,15 @@ export type Content = { signatures: string[]; visibleChars: number }
 // response.incomplete, as sent.
 export type Read = { usage?: Usage; content: Content; attribution?: unknown; reply?: Reply; transformations?: Record<string, number>; dropped?: number[]; failure?: Record<string, unknown> }
 export type Reply = { text: string[]; ended: boolean }
-export type UsageReader = { push(chunk: Uint8Array): void; end(): Read; readonly done: boolean }
+export type UsageReader = { push(chunk: Uint8Array): void; end(): Read; readonly done: boolean; readonly short: boolean }
+
+// Whether an answer, its body read to the end, was cut off on the way: a
+// stream that ended before its final event, with no error saying why, as when
+// a hop between the proxy and the API loses its own upstream and ends the
+// answer cleanly. A stream that failed (failure, above) ended as it said.
+// Only a protocol with a final event (eventReader's final) can say: Chat
+// Completions has just its closing data: [DONE], which a provider may leave out.
+export const cutShort = (u: UsageReader): boolean => u.short && !u.end().failure
 
 // A stream passed on as it arrives but for its close, which is held so text
 // can be added before it: ended is whether the response ends the turn, add
@@ -92,6 +100,9 @@ export function eventReader(read: { event(e: any): void; body(b: any): void; res
   return {
     get done() {
       return done
+    },
+    get short() {
+      return streamed && !!read.final && !done
     },
     push(chunk) {
       buf += dec.decode(chunk, { stream: true })
