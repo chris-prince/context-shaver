@@ -1016,14 +1016,21 @@ conversation's (`src/trim.ts`, `decide`). Everything due by then goes in one
 batch: a call the clock skipped past both rules for goes straight to dropped.
 It prices each candidate, keeping and advancing, against the cache
 entries the conversation's earlier requests left. They are saved in the
-state with the time each was last written or read, and they expire after the
-TTL: an hour if every breakpoint asks for `"ttl": "1h"`, else the API's
-default of 5 minutes, which Bedrock clients often keep; never past
-`--cache-ttl-seconds`. Where a response's breakdown of writes by TTL
-(`cache_creation`) shows only 5-minute entries for a request that asked for
-an hour, as a gateway that drops `ttl` would give, the conversation's requests
-count at 5 minutes until a response shows 1-hour entries again; `proxy.log`
-says so each time it changes. A response with no breakdown says nothing
+state with the time each expires and the TTL it was written at: an entry
+lasts that TTL from its last write or read, whatever the TTL of the request
+reading it. The TTL is an hour if every breakpoint asks for `"ttl": "1h"`,
+else the API's default of 5 minutes, which Bedrock clients often keep; never
+past `--cache-ttl-seconds`. So an hour's entry that a 5-minute side request
+reads still lasts its hour, and a side request's 5-minute entry is gone 5
+minutes on, even when a 1-hour request read it: a probe on 2026-10-18 found a
+read doesn't extend an entry to the reader's TTL. (Before 2026-12-18 the
+state kept when each was last written or read, and an entry lasted the TTL of
+the request asking.)
+Where a response's breakdown of writes by TTL (`cache_creation`) shows only
+5-minute entries for a request that asked for an hour, as a gateway that
+drops `ttl` would give, the conversation's requests count at 5 minutes until
+a response shows 1-hour entries again; `proxy.log` says so each time it
+changes. A response with no breakdown says nothing
 either way, and its writes are priced at the TTL the request was counted at.
 Each breakpoint (a block with `cache_control`) leaves an entry for the prefix
 through it. A request reads the longest live entry it finds by looking

@@ -166,7 +166,8 @@ if (unreported) {
 }
 
 // A conversation's applied clock; the cache entries its answered requests
-// wrote or read, by prefix hash, with when (trim.ts, positionsOf); and the
+// wrote or read, by prefix hash, with when each expires and how long it
+// lasts, in ms (trim.ts, positionsOf; Cached); and the
 // tokens each thinking block it was answered with bills, by the signature's
 // hash (trim.ts, sizeOf), and the messages it came after, as hashed (trim.ts,
 // unboundIn); the tokens each tool call's call and output items
@@ -177,7 +178,7 @@ if (unreported) {
 // shaving is frozen (Frozen); and which of the API's refusals of thinking its
 // route has given (Refusals). Its stats, for `shaver info`, are in its journal.
 type SkillList = { rules: SkillRule[]; at: number }
-type State = { applied: Clock; entries?: Record<string, number>; thinking?: Record<string, number>; thinkingAfter?: Record<string, string>; calls?: Record<string, number>; summarized?: number; merged?: number; offered?: number; skillList?: SkillList; frozen?: Frozen; oneHourIgnored?: boolean } & Refusals
+type State = { applied: Clock; cached?: Cached; thinking?: Record<string, number>; thinkingAfter?: Record<string, string>; calls?: Record<string, number>; summarized?: number; merged?: number; offered?: number; skillList?: SkillList; frozen?: Frozen; oneHourIgnored?: boolean } & Refusals
 
 // `oneHourIgnored`: the latest response to a request whose breakpoints asked
 // for an hour wrote only 5-minute entries, by its breakdown of writes by TTL
@@ -235,13 +236,19 @@ function load(key: string): State | undefined {
 // refusal either one had is kept too.
 function save(key: string, s: State): void {
   const was = load(key)
-  const entries: Record<string, number> = {}
-  for (const [h, t] of [...Object.entries(was?.entries ?? {}), ...Object.entries(s.entries ?? {})]) if (Date.now() - t <= ttlMs) entries[h] = Math.max(t, entries[h] ?? 0)
+  const cached: Cached = {}
+  for (const [h, e] of [...Object.entries(was?.cached ?? {}), ...Object.entries(s.cached ?? {})]) if (e[0] >= Date.now() && e[0] > (cached[h]?.[0] ?? 0)) cached[h] = e
   const joins = s.joins || was?.joins || undefined
   const dropUnbound = s.dropUnbound || was?.dropUnbound || undefined
-  writeFileSync(path.join(stateDir, `${key}.json`), JSON.stringify({ ...s, entries, thinking: { ...was?.thinking, ...s.thinking }, thinkingAfter: { ...was?.thinkingAfter, ...s.thinkingAfter }, calls: { ...s.calls, ...was?.calls }, joins, dropUnbound }))
+  writeFileSync(path.join(stateDir, `${key}.json`), JSON.stringify({ ...s, cached, thinking: { ...was?.thinking, ...s.thinking }, thinkingAfter: { ...was?.thinkingAfter, ...s.thinkingAfter }, calls: { ...s.calls, ...was?.calls }, joins, dropUnbound }))
 }
 
+// A conversation's cache entries, by prefix hash: when each expires, and how
+// long it lasts, in ms. An entry lasts the TTL of the request that wrote it,
+// and a read refreshes it for that long, whatever the reader's TTL: a 5-minute
+// entry read by a 1-hour request still expires 5 minutes on (local probe,
+// 2026-10-18), and a 1-hour one read by a 5-minute request lasts its hour.
+type Cached = Record<string, [expires: number, lasts: number]>
 // A conversation's internal IDs (summary.ts, turnsOf): the last one given,
 // which every request and fork moves on, and each turn's, by the prompts up to
 // it. Read and written at once, so requests in flight together never share
@@ -303,7 +310,7 @@ const latestOf = (key: string) => currentOf(key).stats
 // Why an answered request sent no summary fork: summaryForkOf's reasons, with
 // the threshold the turns fell short of, or the proxy's own.
 type Skip = (ForkSkip & { threshold?: number }) | { skip: 'side-request' | 'no-breakpoint' | 'in-flight' | 'turn-continues' | 'draining' }
-type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; entries: Record<string, number>; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string; asked?: number; oneHourIgnored?: boolean }
+type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; cached: Cached; ttl?: number; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string; asked?: number; oneHourIgnored?: boolean }
 
 // The cache read the proxy predicts for a request, in message characters out
 // of `total`; and, where it carries an explicit breakpoint that reads further
@@ -361,8 +368,8 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   // null where it won't; else models.ts's figure, where that can't be said.
   const ac = autocompactAt(h?.name, { model: body.model, ...req })
   const compactAt = ac ? ac.at : model.compaction?.at
-  const entries = Object.fromEntries(Object.entries(s?.entries ?? {}).filter(([, t]) => now - t <= lifetimeMs(model.ttl, ttlMs)))
-  const live = new Set(Object.keys(entries))
+  const cached: Cached = Object.fromEntries(Object.entries(s?.cached ?? {}).filter(([, e]) => now <= e[0]))
+  const live = new Set(Object.keys(cached))
   // The messages as the client sent them, for the log: forceDefer and
   // shaveSkills give a message new content in place (memo.ts), and msgs is
   // body.messages. Contents are never changed in place, so copying each
@@ -408,7 +415,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   if (cold(named)) {
     const whole = positionsOf(keep.msgs, wholeSeedOf(body.model, body.tools, body.system), thinking, counting(model, auto))
     whole.forEach((q, i) => {
-      if (q.prefix in entries && !(named[i].prefix in entries)) (entries[named[i].prefix] = entries[q.prefix]), live.add(named[i].prefix)
+      if (q.prefix in cached && !(named[i].prefix in cached)) (cached[named[i].prefix] = cached[q.prefix]), live.add(named[i].prefix)
     })
   }
   const allMerged = Math.min(file?.merged ?? 0, chain.length)
@@ -592,7 +599,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
         return 'skip' in f && f.tokens !== undefined ? { ...f, threshold: after } : f
       }
     : undefined
-  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, entries, touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
+  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, cached, ...(model.ttl !== undefined && { ttl: model.ttl }), touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
   if (logStepEvents) {
     p.logDir = path.join(logRoot, key)
     if (forced) writeLine(p.logDir, { event: 'autocompact-trim', time, at, beforeTokens: forced.before, afterTokens: forced.after, requests: clock.requests, turns: clock.turns })
@@ -1392,7 +1399,12 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   // How the response said it failed goes in its log line, answered or bare.
   if (failure && p.logLine) p.logLine.failure = failure
   const now = Date.now()
-  const entries = { ...p.entries, ...Object.fromEntries(p.touched.map((h) => [h, now])) }
+  // The entries it wrote last the TTL it got, from now; those it read, the
+  // TTL they were written at (Cached).
+  const touched = (ttl: number | undefined): Cached => Object.fromEntries(p.touched.map((h) => {
+    const lasts = p.cached[h]?.[1] ?? lifetimeMs(ttl, ttlMs)
+    return [h, [now + lasts, lasts]]
+  }))
   const inputTokens = u ? u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : 0
   // With no usage there are no counts to take the stats on from, so it's
   // journaled bare, and like one cut off leaves the state as it was, but with
@@ -1402,7 +1414,7 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   if (!u || !inputTokens) {
     notFrozen(p, 'its answer had no usage')
     const state = p.proto.automatic ? load(p.key) : undefined
-    if (state) save(p.key, { ...state, entries: Object.fromEntries(p.touched.map((h) => [h, now])) })
+    if (state) save(p.key, { ...state, cached: touched(p.ttl) })
     return answeredBare(p.key, { time: p.sent.time, model: p.model, ...(p.provider && { provider: p.provider }), why: 'no usage' }, p.logLine && { dir: p.logDir!, line: p.logLine })
   }
   const c = attribution !== undefined ? p.counted?.(attribution) : undefined
@@ -1429,7 +1441,7 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   // would, after a reply that ended the turn; so not while the turn goes on.
   const check = p.summaryFork && (draining ? { skip: 'draining' as const } : summaryForking.has(p.key) ? { skip: 'in-flight' as const } : reply?.ended === false ? { skip: 'turn-continues' as const } : p.summaryFork(textTokens(p.sent, next.tokens)))
   const due = check && !('skip' in check) ? check : undefined
-  save(p.key, { applied: p.applied, entries, thinking: { ...p.thinking, ...thinkingOf(u, content), ...(c && billedThinking(p.messages, c.reasoning)) }, thinkingAfter: { ...p.thinkingAfter, ...thinkingAfter }, calls: c && Object.fromEntries(c.calls), summarized: p.summarized, merged: p.merged, offered: due?.current ?? p.offered, skillList: p.skillList, frozen: p.freeze.frozen, ...((ignored ?? p.oneHourIgnored) && { oneHourIgnored: true }), ...p.refusals })
+  save(p.key, { applied: p.applied, cached: { ...p.cached, ...touched(ignored === undefined ? p.ttl : ignored ? 300 : 3600) }, thinking: { ...p.thinking, ...thinkingOf(u, content), ...(c && billedThinking(p.messages, c.reasoning)) }, thinkingAfter: { ...p.thinkingAfter, ...thinkingAfter }, calls: c && Object.fromEntries(c.calls), summarized: p.summarized, merged: p.merged, offered: due?.current ?? p.offered, skillList: p.skillList, frozen: p.freeze.frozen, ...((ignored ?? p.oneHourIgnored) && { oneHourIgnored: true }), ...p.refusals })
   if (p.freeze.freezes) console.error(`${new Date().toISOString()} shaver: shaving frozen for ${p.key} (${p.freeze.gap} tokens a request not saved): ${p.freeze.freezes}`)
   // A reply with no text leaves the instructions where they'd go without one.
   if (due) void summarize(p, due, target, headers, reply?.text.some((t) => t.trim()) ? reply.text : undefined)
@@ -1752,11 +1764,11 @@ let skillsForcedAt = 0
 // skill list, with the skill rules the session sends it with, or `rules`, and
 // the policy's tool rules, or `tools`. Forks start from it, so they read what
 // the session has cached of it.
-function baseOf(proto: Protocol, h: Harness | undefined, key: string, body: Canonical, render: Wire['render'], rules = sessionRules(key, body), tools = toolRulesOf(policy, h?.name)): Record<string, unknown> {
+function baseOf(proto: Protocol, h: Harness | undefined, key: string, body: Canonical, render: Wire['render'], rules = sessionRules(key), tools = toolRulesOf(policy, h?.name)): Record<string, unknown> {
   return render(canonicalBase(proto, h, key, body, rules, tools)) as Record<string, unknown>
 }
 
-function canonicalBase(proto: Protocol, h: Harness | undefined, key: string, body: Canonical, rules = sessionRules(key, body), tools = toolRulesOf(policy, h?.name)): Canonical {
+function canonicalBase(proto: Protocol, h: Harness | undefined, key: string, body: Canonical, rules = sessionRules(key), tools = toolRulesOf(policy, h?.name)): Canonical {
   const fork: Canonical = structuredClone({ ...body, messages: body.messages.slice(0, Math.max(listMessage(body), toolListMessage(body)) + 1) })
   if (h && tools) dropTools(fork, tools, h.alwaysLoaded)
   if (proto.defers && h?.defers && tools) forceDefer(fork, tools, h.alwaysLoaded, proto.searchTool)
@@ -1764,11 +1776,10 @@ function canonicalBase(proto: Protocol, h: Harness | undefined, key: string, bod
   return fork
 }
 
-function sessionRules(key: string, body: Canonical): readonly SkillRule[] | undefined {
+function sessionRules(key: string): readonly SkillRule[] | undefined {
   const now = Date.now()
   const s = load(key)
-  const ttl = modelOf(body.model, body.provider).ttl
-  return skillListOf(s, Object.values(s?.entries ?? {}).some((t) => now - t <= lifetimeMs(ttl, ttlMs)), now)?.rules
+  return skillListOf(s, Object.values(s?.cached ?? {}).some(([t]) => now <= t), now)?.rules
 }
 
 // The tokens a base holds, as its protocol's usage reports them: it is sent
@@ -1920,7 +1931,7 @@ async function linesFor(proto: Protocol, h: Harness | undefined, key: string, bo
   say(ANALYZING)
   // The lines are asked for while the skills' own tokens are measured: the
   // base as sent, without those skills' entries, and with no skill shaved.
-  const without = measure([...shown.map((s) => ({ name: s.name, action: 'drop' as const })), ...(sessionRules(key, body) ?? [])])
+  const without = measure([...shown.map((s) => ({ name: s.name, action: 'drop' as const })), ...(sessionRules(key) ?? [])])
   const whole = measure([])
   const asked = (async (): Promise<Record<string, string> | string> => {
     let lines: Record<string, string> = {}

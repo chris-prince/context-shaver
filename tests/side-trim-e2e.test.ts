@@ -126,3 +126,53 @@ test('a trim come due on a side request is held for the next request of the conv
     assert.ok(requests[3].predictedCachedChars >= BIG, JSON.stringify(requests[3]))
   })
 })
+
+// Moves the conversation's cache entries `ms` into the past.
+const backdate = (dir: string, ms: number) => {
+  for (const f of readdirSync(path.join(dir, 'state')).filter((f) => f.endsWith('.json') && f !== 'unreported.json')) {
+    const file = path.join(dir, 'state', f)
+    const s = JSON.parse(readFileSync(file, 'utf8'))
+    if (!s.cached) continue
+    for (const h of Object.keys(s.cached)) s.cached[h][0] -= ms
+    writeFileSync(file, JSON.stringify(s))
+  }
+}
+
+// Each entry lasts the TTL it was written at, whatever the request reading
+// it asks for: the hour's entries are read by a suggestion 10 minutes on,
+// and the suggestion's 5-minute entry, on the reply, is gone 10 minutes later
+// for the next prompt's request, at an hour.
+test('a cache entry lasts the TTL it was written at', async () => {
+  await withProxy('100 turns', async ({ dir, replies, send }) => {
+    const h: any[] = [user('y'.repeat(BIG))]
+    replies.push([{ type: 'text', text: 'Hi.' }], [{ type: 'text', text: 'z'.repeat(BIG) }])
+    h.push({ role: 'assistant', content: await send(marked(h, HOUR)) })
+    h.push(user('Thanks.'))
+    h.push({ role: 'assistant', content: await send(marked(h, HOUR)) })
+    backdate(dir, 10 * 60_000)
+    await send([...marked(h, PLAIN), user('[SUGGESTION MODE: Suggest what the user might type next.]')])
+    backdate(dir, 10 * 60_000)
+    h.push(user('Next.'))
+    await send(marked(h, HOUR))
+    const [, , side, next] = lines(dir).filter((l) => l.event === 'request').map((l) => l.predictedCachedChars)
+    assert.ok(side >= BIG, `the suggestion reads the hour's entries: ${side} (next: ${next})`)
+    assert.ok(next >= BIG && next < 2 * BIG, `the next request reads the hour's entries, not the suggestion's: ${next}`)
+  })
+})
+
+// A read refreshes an entry for the TTL it was written at, not the reader's:
+// a 5-minute entry that a request at an hour reads is gone 6 minutes later,
+// as the API does (local/notes.md, 2026-10-18).
+test("a cache entry read at a longer TTL keeps its own", async () => {
+  await withProxy('100 turns', async ({ dir, send }) => {
+    const h: any[] = [user('y'.repeat(BIG))]
+    await send(marked(h, PLAIN))
+    backdate(dir, 2 * 60_000)
+    await send(marked(h, HOUR))
+    backdate(dir, 6 * 60_000)
+    await send(marked(h, HOUR))
+    const [, read, after] = lines(dir).filter((l) => l.event === 'request').map((l) => l.predictedCachedChars)
+    assert.ok(read >= BIG, `the hour's request reads the 5-minute entry: ${read}`)
+    assert.equal(after, 0, 'which still expires 5 minutes after that read')
+  })
+})
