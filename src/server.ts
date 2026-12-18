@@ -486,9 +486,14 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   let d: Decision | undefined
   // A compaction's messages are never sent again, so a trim on it pays only
   // where it costs no more on this request: no later ones share its savings.
-  const horizon = isCompaction(msgs, compaction) ? 0 : model.horizon(latestOf(key)?.requests ?? 0, clock.requests - held.requests)
+  const compacting = isCompaction(msgs, compaction)
+  const horizon = compacting ? 0 : model.horizon(latestOf(key)?.requests ?? 0, clock.requests - held.requests)
+  // Any other side request holds the trims: the requests a trim's savings are
+  // counted over are the conversation's own, which seldom read what a side
+  // request writes (Claude Code's, at 5 minutes, come minutes before the next
+  // prompt). Advanced here, the next one writes the trimmed prefix again.
   if (forced) [sent, applied, next] = [forced.next, clock, forced.next]
-  else if (clock.requests > held.requests || clock.turns > held.turns) {
+  else if ((!suggestion || compacting) && (clock.requests > held.requests || clock.turns > held.turns)) {
     next = summarized(apply(msgs, conversationRules, clock, conv, thinking, joins),msgs, chain.slice(0, records), merged, turns)
     d = decide(anchor(keep), anchor(next), live, seed, model, thinking, auto, horizon)
     if (d.advanced) [sent, applied] = [next, clock]

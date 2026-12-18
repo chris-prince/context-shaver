@@ -1048,7 +1048,13 @@ reach. When nothing is cached (the TTL lapsed, or the model, tools or system
 prompt changed), both candidates write everything, so advancing always pays.
 A request with no breakpoints in its messages (a side request branched off
 the conversation) never advances: it reads none of them whatever is cached,
-so it says nothing about whether advancing would pay.
+so it says nothing about whether advancing would pay. Nor does any other side
+request but the compaction (whose horizon is 0, since no later request sends
+its messages): the later requests are the conversation's own, and Claude
+Code's prompt suggestion and recap ask for no hour, so they write 5-minute
+entries minutes before the next prompt, which that prompt's 1-hour request
+seldom reads. A trim advanced on one is written again by the next request;
+held, it is weighed there.
 
 Claude Code's message breakpoints are all near the end, so on their own an
 advance finds no entry in reach of its first change and rewrites everything
