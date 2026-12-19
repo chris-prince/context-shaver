@@ -653,13 +653,19 @@ export const entriesOf = (pos: readonly Position[], r: number) => pos.filter((p,
 export const counting = (model: Model, automatic: boolean): boolean | 'items' => (automatic && model.lookbackCounts === 'items' ? 'items' : automatic)
 
 // The position the request reads through, given the live entries; -1 for none.
-export function readThrough(pos: readonly Position[], live: ReadonlySet<string>, lookback: number): number {
+// `short`: those that last less than the request's TTL, 5-minute entries for
+// a 1-hour request (server.ts, prepare). It reads one only on its last
+// breakpoint: the API counts no hit on a 5-minute entry that a 1-hour
+// breakpoint after it misses (prompt-caching docs, "Mixing different TTLs").
+export function readThrough(pos: readonly Position[], live: ReadonlySet<string>, lookback: number, short: ReadonlySet<string> = new Set()): number {
   let r = -1
+  const last = pos.findLastIndex((p) => p.breakpoint)
+  const reads = (j: number) => live.has(pos[j].prefix) && (j === last || !short.has(pos[j].prefix))
   pos.forEach((p, b) => {
     if (!p.breakpoint) return
-    if (p.exact) return void (b > r && live.has(p.prefix) && (r = b))
+    if (p.exact) return void (b > r && reads(b) && (r = b))
     for (let j = b, n = 0; j > r && n <= lookback; n += pos[j--].joined ? 0 : 1)
-      if (live.has(pos[j].prefix)) {
+      if (reads(j)) {
         r = j
         break
       }
@@ -836,7 +842,7 @@ export type Decision = {
 // unbind keeps its tokens after it, so a move that throws away more of the
 // turn's reasoning doesn't look the better for it. After the move that sizes
 // the prompt a little high.
-export function decide(before: readonly ApiMsg[], after: readonly ApiMsg[], live: ReadonlySet<string>, seed: string, model: Model, thinking: Thinking = new Map(), automatic = false, horizon = K): Decision {
+export function decide(before: readonly ApiMsg[], after: readonly ApiMsg[], live: ReadonlySet<string>, seed: string, model: Model, thinking: Thinking = new Map(), automatic = false, horizon = K, short: ReadonlySet<string> = new Set()): Decision {
   const M = writeCost(model, automatic)
   const unbound = unboundIn(before, thinking)
   const signatures = new Set([...unbound].map((bl) => bl.signature))
@@ -845,7 +851,7 @@ export function decide(before: readonly ApiMsg[], after: readonly ApiMsg[], live
   const b = positionsOf(after, seed, thinking, counting(model, automatic), stillUnbound)
   const sum = (ps: Position[]) => ps.reduce((n, p) => n + p.size, 0)
   const savedChars = sum(a) - sum(b)
-  const [ra, rb] = [readThrough(a, live, model.lookback), readThrough(b, live, model.lookback)]
+  const [ra, rb] = [readThrough(a, live, model.lookback, short), readThrough(b, live, model.lookback, short)]
   const cold = ra < 0
   if (a.at(-1)?.prefix === b.at(-1)?.prefix || savedChars <= 0 || !a.some((p) => p.breakpoint)) return { advanced: false, cold, savedChars: 0, rewriteChars: 0, extraChars: 0 }
   const rewriteChars = sum(a.slice(0, ra + 1)) - sum(b.slice(0, rb + 1))

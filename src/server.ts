@@ -249,6 +249,8 @@ function save(key: string, s: State): void {
 // and a read refreshes it for that long, whatever the reader's TTL: a 5-minute
 // entry read by a 1-hour request still expires 5 minutes on (local probe,
 // 2026-10-18), and a 1-hour one read by a 5-minute request lasts its hour.
+// But a 1-hour request reads a 5-minute entry only on its last breakpoint
+// (trim.ts, readThrough), and writes it at an hour where it can't.
 type Cached = Record<string, [expires: number, lasts: number]>
 // A conversation's internal IDs (summary.ts, turnsOf): the last one given,
 // which every request and fork moves on, and each turn's, by the prompts up to
@@ -311,7 +313,7 @@ const latestOf = (key: string) => currentOf(key).stats
 // Why an answered request sent no summary fork: summaryForkOf's reasons, with
 // the threshold the turns fell short of, or the proxy's own.
 type Skip = (ForkSkip & { threshold?: number }) | { skip: 'side-request' | 'no-breakpoint' | 'in-flight' | 'turn-continues' | 'draining' }
-type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; cached: Cached; ttl?: number; touched: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string; asked?: number; oneHourIgnored?: boolean }
+type Prepared = { body: Buffer; key: string; proto: Protocol; model: string; provider?: string; applied: Clock; cached: Cached; ttl?: number; touched: string[]; read: string[]; thinking: Record<string, number>; thinkingAfter: Record<string, string>; summarized: number; merged: number; offered?: number; skillList?: SkillList; summaryFork?: (tokens: number[]) => SummaryFork | Skip; stats?: Stats; sent: Sent; suggestion: boolean; logDir?: string; logLine?: Record<string, unknown>; counted?: (attribution: unknown) => Counted | undefined; messages: ApiMsg[]; freeze: Freeze; predicted: Predicted; refusals: Refusals; req: string; asked?: number; oneHourIgnored?: boolean }
 
 // The cache read the proxy predicts for a request, in message characters out
 // of `total`; and, where it carries an explicit breakpoint that reads further
@@ -371,6 +373,8 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   const compactAt = ac ? ac.at : model.compaction?.at
   const cached: Cached = Object.fromEntries(Object.entries(s?.cached ?? {}).filter(([, e]) => now <= e[0]))
   const live = new Set(Object.keys(cached))
+  // A 1-hour request reads a 5-minute entry only on its last breakpoint (trim.ts, readThrough).
+  const short = new Set(model.ttl === undefined ? [] : Object.keys(cached).filter((h) => cached[h][1] < lifetimeMs(model.ttl, ttlMs)))
   // The messages as the client sent them, for the log: forceDefer and
   // shaveSkills give a message new content in place (memo.ts), and msgs is
   // body.messages. Contents are never changed in place, so copying each
@@ -401,7 +405,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   let keep = summarized(apply(msgs, conversationRules, held, conv, thinking, joins), msgs, chain.slice(0, records), merged, turns)
   // The shape the last request that worked was sent in: what a freeze sends.
   const still = keep
-  const cold = (ps: ReturnType<typeof positionsOf>) => ps.some((q) => q.breakpoint) && readThrough(ps, live, model.lookback) < 0
+  const cold = (ps: ReturnType<typeof positionsOf>) => ps.some((q) => q.breakpoint) && readThrough(ps, live, model.lookback, short) < 0
   // BACKCOMPAT(2026-11-22)
   //   Before: cache entries were named by the model, every tool definition and
   //   the whole system prompt (wholeSeedOf), so a deferred tool loading or a
@@ -479,7 +483,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   const freed = spare > 0 ? undefined : freedSystem(body.system)
   const reads = (m: ApiMsg[]) => {
     const ps = positionsOf(m, seed, thinking, counting(model, auto))
-    return ps.slice(0, readThrough(ps, live, model.lookback) + 1).reduce((n, q) => n + q.size, 0)
+    return ps.slice(0, readThrough(ps, live, model.lookback, short) + 1).reduce((n, q) => n + q.size, 0)
   }
   const anchor = (base: typeof keep) => {
     const m = base.msgs
@@ -503,7 +507,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   if (forced) [sent, applied, next] = [forced.next, clock, forced.next]
   else if ((!suggestion || compacting) && (clock.requests > held.requests || clock.turns > held.turns)) {
     next = summarized(apply(msgs, conversationRules, clock, conv, thinking, joins),msgs, chain.slice(0, records), merged, turns)
-    d = decide(anchor(keep), anchor(next), live, seed, model, thinking, auto, horizon)
+    d = decide(anchor(keep), anchor(next), live, seed, model, thinking, auto, horizon, short)
     if (d.advanced) [sent, applied] = [next, clock]
   }
   // Frozen, it's sent as the last that worked was, but tried shaved once the
@@ -526,18 +530,21 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
   if (markable) body.system = markedSystem(body.system)
   // The entries this request writes or reads.
   const pos = positionsOf(body.messages, seed, thinking, counting(model, auto))
-  const r = readThrough(pos, live, model.lookback)
+  const r = readThrough(pos, live, model.lookback, short)
   const touched = entriesOf(pos, r)
+  // Those it reads, which keep how long they last (answered).
+  const upTo = new Set(pos.slice(0, r + 1).map((q) => q.prefix))
+  const read = touched.filter((h) => upTo.has(h))
   const charsTo = (r: number) => pos.slice(0, r + 1).reduce((n, q) => n + q.size, 0)
   const predicted: Predicted = { chars: charsTo(r), total: charsTo(pos.length - 1) }
   // How far back the read relies on the lookback, and what it would read
   // with none, so the audit can tell when the lookback counted is off.
   const reach = r < 0 ? 0 : reachOf(pos, r)
   if (reach) predicted.reach = reach
-  const unbounded = charsTo(readThrough(pos, live, Infinity))
+  const unbounded = charsTo(readThrough(pos, live, Infinity, short))
   if (unbounded > predicted.chars) predicted.unbounded = unbounded
   if (pos.some((q) => q.exact)) {
-    const unmarked = charsTo(readThrough(pos.map((q) => (q.exact ? { ...q, breakpoint: false } : q)), live, model.lookback))
+    const unmarked = charsTo(readThrough(pos.map((q) => (q.exact ? { ...q, breakpoint: false } : q)), live, model.lookback, short))
     if (unmarked < predicted.chars) predicted.unmarked = unmarked
   }
   // Where trimming ends in the messages as sent, which drops shorten.
@@ -600,7 +607,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
         return 'skip' in f && f.tokens !== undefined ? { ...f, threshold: after } : f
       }
     : undefined
-  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, cached, ...(model.ttl !== undefined && { ttl: model.ttl }), touched, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
+  const p: Prepared = { body: Buffer.from(JSON.stringify(render(body))), key, proto, model: body.model, provider: body.provider, applied, cached, ...(model.ttl !== undefined && { ttl: model.ttl }), touched, read, thinking: s?.thinking ?? {}, thinkingAfter: s?.thinkingAfter ?? {}, summarized: records, merged, offered: s?.offered, skillList, summaryFork, stats: latestOf(key), sent: described, suggestion, messages: body.messages, freeze: freezing, predicted, refusals, req: reqId(key, requestId), ...(asked && { asked }), ...(s?.oneHourIgnored && { oneHourIgnored: true }), ...(counted && { counted: (at: unknown) => counted(body.messages, at) }) }
   if (logStepEvents) {
     p.logDir = path.join(logRoot, key)
     if (forced) writeLine(p.logDir, { event: 'autocompact-trim', time, at, beforeTokens: forced.before, afterTokens: forced.after, requests: clock.requests, turns: clock.turns })
@@ -624,7 +631,7 @@ function prepare(proto: Protocol, h: Harness | undefined, key: string, body: Can
         // To test the anchor breakpoint's efficacy: the decision without it,
         // or the entry it keeps, which lookback would otherwise still find.
         // Remove this (and the logged field) once we're confident in it.
-        unanchored: (({ advanced, extraChars }) => ({ advanced, extraChars }))(decide(keep.msgs, next.msgs, new Set([...live].filter((e) => e !== end)), seed, model, thinking, auto, horizon)),
+        unanchored: (({ advanced, extraChars }) => ({ advanced, extraChars }))(decide(keep.msgs, next.msgs, new Set([...live].filter((e) => e !== end)), seed, model, thinking, auto, horizon, short)),
       })
     }
     const predictedCachedChars = predicted.chars
@@ -1402,9 +1409,10 @@ function answered(p: Prepared, usage: UsageReader, target: string, headers: Reco
   if (failure && p.logLine) p.logLine.failure = failure
   const now = Date.now()
   // The entries it wrote last the TTL it got, from now; those it read, the
-  // TTL they were written at (Cached).
+  // TTL they were written at (Cached). One past where it reads is written,
+  // even where a 5-minute entry it couldn't read (readThrough) is still live.
   const touched = (ttl: number | undefined): Cached => Object.fromEntries(p.touched.map((h) => {
-    const lasts = p.cached[h]?.[1] ?? lifetimeMs(ttl, ttlMs)
+    const lasts = (p.read.includes(h) && p.cached[h]?.[1]) || lifetimeMs(ttl, ttlMs)
     return [h, [now + lasts, lasts]]
   }))
   const inputTokens = u ? u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) : 0

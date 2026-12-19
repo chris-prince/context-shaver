@@ -1,8 +1,8 @@
 // Claude Code's side requests (its prompt suggestion, its recap) end to end:
 // the real proxy, in front of a stand-in upstream. A side request copies the
 // conversation and adds an ask, and its breakpoints ask for no hour, so it
-// writes 5-minute entries the conversation's next request, at an hour, seldom
-// reads. A trim come due on one is held for the next request of the
+// writes 5-minute entries the conversation's next request, at an hour, doesn't
+// read. A trim come due on one is held for the next request of the
 // conversation's own, which weighs it at the conversation's TTL.
 
 import { test } from 'node:test'
@@ -175,4 +175,53 @@ test("a cache entry read at a longer TTL keeps its own", async () => {
     assert.ok(read >= BIG, `the hour's request reads the 5-minute entry: ${read}`)
     assert.equal(after, 0, 'which still expires 5 minutes after that read')
   })
+})
+
+// Cross-TTL rules as the prompt-caching docs give them: "A hit on an entry
+// cached with a 5-minute TTL doesn't count if a 1-hour cache_control block
+// after it is a cache miss". Each shape is one checked against the API; it gives the message characters the
+// last request is predicted to read, with P1, Q, P2 and P3 BIG characters
+// each, in one user message after the conversation's first exchange, `mark`
+// on the blocks that have one.
+const M5 = PLAIN
+const blocksOf = (parts: Array<[string, object?]>) => [user('Go.'), { role: 'assistant', content: [{ type: 'text', text: 'Ok.' }] }, { role: 'user', content: parts.map(([t, mark]) => ({ type: 'text', text: t.repeat(BIG), ...(mark && { cache_control: mark }) })) }]
+async function lastRead(steps: Array<Array<[string, object?]> | number>): Promise<number> {
+  let read = -1
+  await withProxy('100 turns', async ({ dir, send }) => {
+    for (const s of steps) {
+      if (typeof s === 'number') backdate(dir, s * 60_000)
+      else await send(blocksOf(s))
+    }
+    read = lines(dir).filter((l) => l.event === 'request').at(-1).predictedCachedChars
+  })
+  return read
+}
+
+test('a 1-hour request reads a 5-minute entry only on its last breakpoint', async () => {
+  // A: its breakpoint past the entry: nothing.
+  assert.ok((await lastRead([[['a', M5]], [['a'], ['b', HOUR]]])) < BIG, 'A')
+  // A1: its breakpoint on the entry: read.
+  assert.ok((await lastRead([[['a', M5]], [['a', HOUR]]])) >= BIG, 'A1')
+  // M: a breakpoint on the entry, and a later one, past it: nothing.
+  assert.ok((await lastRead([[['a', M5]], [['a', HOUR], ['b', HOUR]]])) < BIG, 'M')
+  // D: a 5-minute breakpoint after it, none at an hour: read.
+  assert.ok((await lastRead([[['a', M5]], [['a', HOUR], ['b', M5]]])) >= BIG, 'D')
+})
+
+test('a 1-hour request past a 5-minute entry reads the 1-hour one before it', async () => {
+  // H: P1 at an hour, Q at 5 minutes after it, then a 1-hour request past Q.
+  const h = await lastRead([[['a', HOUR]], [['a'], ['q', M5]], [['a'], ['q'], ['b', HOUR]]])
+  assert.ok(h >= BIG && h < 2 * BIG, `H: ${h}`)
+  // N: as H, with 1-hour breakpoints on P1 and Q too.
+  const n = await lastRead([[['a', HOUR]], [['a'], ['q', M5]], [['a', HOUR], ['q', HOUR], ['b', HOUR]]])
+  assert.ok(n >= BIG && n < 2 * BIG, `N: ${n}`)
+  // Which wrote Q again, at an hour: it's read 10 minutes on.
+  const q = await lastRead([[['a', HOUR]], [['a'], ['q', M5]], [['a', HOUR], ['q', HOUR], ['b', HOUR]], 10, [['a'], ['q'], ['c', M5]]])
+  assert.ok(q >= 2 * BIG, `N, then: ${q}`)
+})
+
+// G, a 5-minute entry a 1-hour request reads, is the test above.
+test("a 1-hour entry read by a 5-minute request keeps its hour", async () => {
+  // F: a 1-hour entry read by a 5-minute request 55 minutes on is read 10 minutes after that.
+  assert.ok((await lastRead([[['a', HOUR]], 55, [['a'], ['b', M5]], 10, [['a'], ['c', M5]]])) >= BIG, 'F')
 })

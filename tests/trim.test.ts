@@ -968,6 +968,22 @@ test('a run of tool calls or results is one lookback position', () => {
   assert.equal(readThrough(pos, new Set([pos[0].prefix]), 20), 0)
 })
 
+test('a 5-minute entry is read only on the last breakpoint, else the entry before it', () => {
+  const msgs: ApiMsg[] = ['p1', 'q', 'p2'].map((t) => ({ role: 'user', content: [{ type: 'text', text: t }] }))
+  const at = (marks: number[]) => positionsOf(msgs.map((m, i) => (marks.includes(i) ? { ...m, content: [{ ...blocks(m)[0], cache_control: { type: 'ephemeral', ttl: '1h' } }] } : m)), 's', new Map())
+  const [p1, q] = at([]).map((p) => p.prefix)
+  const short = new Set([q])
+  const live = new Set([p1, q])
+  // Past it (H), or on it with one past it (N): the 1-hour entry before it.
+  assert.equal(readThrough(at([2]), live, 20, short), 0)
+  assert.equal(readThrough(at([0, 1, 2]), live, 20, short), 0)
+  // On it, the last: read (A1); with no 1-hour entry before it, past it: none (A).
+  assert.equal(readThrough(at([1]), live, 20, short), 1)
+  assert.equal(readThrough(at([2]), new Set([q]), 20, short), -1)
+  // No short entries: as before.
+  assert.equal(readThrough(at([2]), live, 20), 1)
+})
+
 test('a block is the same size with a breakpoint as without, as its prefix is the same', () => {
   const b = { type: 'text', text: 'look around' }
   assert.equal(sizeOf({ ...b, cache_control: { type: 'ephemeral' } }, new Map()), sizeOf(b, new Map()))

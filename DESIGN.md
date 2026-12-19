@@ -1023,9 +1023,14 @@ else the API's default of 5 minutes, which Bedrock clients often keep; never
 past `--cache-ttl-seconds`. So an hour's entry that a 5-minute side request
 reads still lasts its hour, and a side request's 5-minute entry is gone 5
 minutes on, even when a 1-hour request read it: a probe on 2026-10-18 found a
-read doesn't extend an entry to the reader's TTL. (Before 2026-12-18 the
-state kept when each was last written or read, and an entry lasted the TTL of
-the request asking.)
+read doesn't extend an entry to the reader's TTL. And a 1-hour request reads
+a 5-minute entry only on its last breakpoint: the API counts no hit on a
+5-minute entry that a 1-hour breakpoint after it misses (prompt-caching docs,
+"Mixing different TTLs"). Past one, it reads the last 1-hour entry before it
+and writes the rest at an hour. A request with breakpoints of both TTLs is
+counted as a 5-minute one, which reads them all; Claude Code sends none.
+(Before 2026-12-18 the state kept when each was last written or read, and an
+entry lasted the TTL of the request asking.)
 Where a response's breakdown of writes by TTL (`cache_creation`) shows only
 5-minute entries for a request that asked for an hour, as a gateway that
 drops `ttl` would give, the conversation's requests count at 5 minutes until
@@ -1060,8 +1065,9 @@ request but the compaction (whose horizon is 0, since no later request sends
 its messages): the later requests are the conversation's own, and Claude
 Code's prompt suggestion and recap ask for no hour, so they write 5-minute
 entries minutes before the next prompt, which that prompt's 1-hour request
-seldom reads. A trim advanced on one is written again by the next request;
-held, it is weighed there.
+doesn't read: its last breakpoint is on the new prompt, past them. A trim
+advanced on one is written again by the next request; held, it is weighed
+there.
 
 Claude Code's message breakpoints are all near the end, so on their own an
 advance finds no entry in reach of its first change and rewrites everything
